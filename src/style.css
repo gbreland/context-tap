@@ -305,6 +305,26 @@ button.context-button.suggested-action:not(:checked):active {
   background-image: image(RGB(0 0 6/30%));
 }
 
+.mode-menu {
+  min-width: 52px;
+}
+
+.command-shell.run-good {
+  background: #143d2c;
+}
+
+.command-shell.run-good label {
+  color: #f8f8f8;
+}
+
+.command-shell.run-bad {
+  background: #5c1a24;
+}
+
+.command-shell.run-bad label {
+  color: #f8f8f8;
+}
+
 .context-split > separator {
   min-height: 10px;
   margin-top: 4px;

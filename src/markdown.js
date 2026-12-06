@@ -31,6 +31,21 @@ export const TERMINAL_ACTION_TEXT = [
     'The application may offer Copy or Run controls for marked blocks. You cannot execute commands yourself; never claim execution unless execution results have been provided.',
 ].join('\n\n');
 
+export const GUIDED_TEXT = [
+    'Guided mode is on. Follow these rules instead of waiting for pasted terminal text.',
+    'The app shows one Run button for each group. A blank line starts a new group. Run All runs every group in the block.',
+    'Put each command the user can run on its own in its own group.',
+    'Put commands that must run together, or whose output is checked as one result, in the same group.',
+    'You may put several groups in one block when none of them needs a result you do not have yet.',
+    'Do not add a later step that needs the output of a group that has not been run.',
+    'Put the group name in the first # comment of that group.',
+    'Add a line `# expect: <regex>` on that group when one output proves success.',
+    'Results arrive on their own. Do not ask the user to paste output.',
+    'Do not tell the user to leave Guided mode to get more Run buttons.',
+    'Decide from the exit code and the output.',
+    'Say when the goal is reached and checked.',
+].join('\n');
+
 function escapePango(text) {
     return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }

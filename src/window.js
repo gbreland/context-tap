@@ -13,10 +13,15 @@ import {ageLabel, elapsedLabel} from './age.js';
 import {chatTitle, countPairs, loadChats, saveChats, turnsFrom, upsertChat, zipMessages} from './chats.js';
 import {ASSISTANT_ID, SUPPORTED} from './clients.js';
 import {decide, decision, loadAllow, saveAllow} from './context.js';
+import {
+    BASH_HELPER, FISH_HELPER, commandBody, commandOutput, consoleDone, consoleStart,
+    expectOk, groupExpect, groupName, hookLine, makeRunId, parseRun, parseStatus,
+    promptCount, resultsHeader, resultsText, runTip,
+} from './guided.js';
 import {commandUnits, withEnter} from './insert.js';
-import {inlineMarkup, isShellLang, isTerminalAction, markdownBlocks, markupFor, TERMINAL_ACTION_TEXT} from './markdown.js';
+import {GUIDED_TEXT, inlineMarkup, isShellLang, isTerminalAction, markdownBlocks, markupFor, TERMINAL_ACTION_TEXT} from './markdown.js';
 import {loadStanding, policyText, saveStanding} from './profile.js';
-import {contextForPid, sendToPane} from './tmux.js';
+import {capturePane, contextForPid, sendToPane, writeConsole} from './tmux.js';
 
 const DESKTOP_ID = 'org.gnome.Desktop';
 const CHAT_FILE = 'chat.json';
@@ -181,9 +186,17 @@ function loadLayout() {
             width: width >= 1 ? width : 0,
             contextWidth: contextWidth >= 1 ? contextWidth : 0,
             submitCtrl: data.submitCtrl === true,
+            mode: data.mode === 'guided' ? 'guided' : 'standard',
         };
     } catch {
-        return {contextPercent: 50, colorScheme: 'default', width: 0, contextWidth: 0, submitCtrl: false};
+        return {
+            contextPercent: 50,
+            colorScheme: 'default',
+            width: 0,
+            contextWidth: 0,
+            submitCtrl: false,
+            mode: 'standard',
+        };
     }
 }
 
@@ -213,7 +226,7 @@ function screenHeight() {
     return height > 200 ? height : LAUNCH_HEIGHT;
 }
 
-function saveLayout(percent, colorScheme, width = 0, submitCtrl = false, contextWidth = 0, contextOpen = false) {
+function saveLayout(percent, colorScheme, width = 0, submitCtrl = false, contextWidth = 0, contextOpen = false, mode = 'standard') {
     const scheme = colorScheme === 'light' || colorScheme === 'dark' ? colorScheme : 'default';
     const nextWidth = Math.round(Number(width));
     const settingsWidth = Math.round(Number(contextWidth));
@@ -221,6 +234,7 @@ function saveLayout(percent, colorScheme, width = 0, submitCtrl = false, context
         contextPercent: clampContextPercent(percent),
         colorScheme: scheme,
         submitCtrl: submitCtrl === true,
+        mode: mode === 'guided' ? 'guided' : 'standard',
     };
     if (nextWidth >= 1)
         payload.width = nextWidth;
@@ -274,6 +288,9 @@ export function openWindow(application, services) {
     let splitPercent = layout.contextPercent;
     let colorScheme = layout.colorScheme;
     let submitCtrl = layout.submitCtrl;
+    let chatMode = layout.mode === 'guided' ? 'guided' : 'standard';
+    const runs = new Map();
+    let runWatch = 0;
 
     function persistLayout() {
         saveLayout(
@@ -282,7 +299,8 @@ export function openWindow(application, services) {
             widthSet ? windowWidth : 0,
             submitCtrl,
             contextWidth,
-            contextOpen);
+            contextOpen,
+            chatMode);
     }
 
     function shownWidth() {
@@ -1314,8 +1332,46 @@ export function openWindow(application, services) {
     const usageChild = chatFlow.get_child_at_index(1);
     usageChild.hexpand = true;
     usageChild.visible = false;
-    const accountRow = new Gtk.Box({spacing: 8});
+    const modeList = new Gtk.StringList();
+    modeList.append('Standard');
+    modeList.append('Guided');
+    const modeBox = new Gtk.DropDown({
+        model: modeList,
+        selected: chatMode === 'guided' ? 1 : 0,
+        hexpand: false,
+        halign: Gtk.Align.END,
+        valign: Gtk.Align.CENTER,
+        width_request: 52,
+        tooltip_text: 'Mode',
+        css_classes: ['mode-menu'],
+    });
+    const modeButtonFactory = new Gtk.SignalListItemFactory();
+    modeButtonFactory.connect('setup', (_factory, item) => {
+        item.set_child(new Gtk.Label({width_chars: 1}));
+    });
+    modeButtonFactory.connect('bind', (_factory, item) => {
+        const name = item.get_item()?.get_string?.() ?? '';
+        item.get_child().label = name === 'Guided' ? 'G' : 'S';
+    });
+    const modeListFactory = new Gtk.SignalListItemFactory();
+    modeListFactory.connect('setup', (_factory, item) => {
+        item.set_child(new Gtk.Label({xalign: 0}));
+    });
+    modeListFactory.connect('bind', (_factory, item) => {
+        item.get_child().label = item.get_item()?.get_string?.() ?? '';
+    });
+    modeBox.set_factory(modeButtonFactory);
+    modeBox.set_list_factory(modeListFactory);
+    modeBox.connect('notify::selected', () => {
+        const next = modeBox.selected === 1 ? 'guided' : 'standard';
+        if (next === chatMode)
+            return;
+        chatMode = next;
+        persistLayout();
+    });
+    const accountRow = new Gtk.Box({spacing: 8, hexpand: true});
     accountRow.append(modelBox);
+    accountRow.append(modeBox);
     appBar.append(accountRow);
     appBar.append(chatFlow);
     content.append(contextRow);
@@ -1573,6 +1629,8 @@ export function openWindow(application, services) {
             'When terminal_actions_available=false, do not generate executable terminal-action blocks.',
             TERMINAL_ACTION_TEXT,
         ];
+        if (chatMode === 'guided' && terminalActionsOn())
+            parts.push(GUIDED_TEXT);
         if (graphicsInfo && decision(allow, 'graphics') === 'allow')
             parts.push(graphicsInfo);
         if (hostInfo && decision(allow, 'host') === 'allow')
@@ -1916,21 +1974,368 @@ export function openWindow(application, services) {
 
     copyError.connect('clicked', () => copyText(errorText.label));
 
-    function runCommand(text) {
+    function sendRaw(body) {
+        if (nativeOn())
+            clients.insertPending(clientId(), withEnter(body));
+        else if (tmuxContext?.paneId)
+            sendToPane(tmuxContext.paneId, body);
+        else
+            throw new Error('Link an active terminal before running a command.');
         try {
-            if (nativeOn())
-                clients.insertPending(clientId(), withEnter(text));
-            else if (tmuxContext?.paneId)
-                sendToPane(tmuxContext.paneId, text);
-            else
-                throw new Error('Link an active terminal before running a command.');
-            try {
-                shell.focusApp(workingId);
-            } catch {
-                /* FocusApp loads after the next login. */
+            shell.focusApp(workingId);
+        } catch {
+            /* FocusApp loads after the next login. */
+        }
+    }
+
+    function watchRuns() {
+        if (runWatch)
+            return;
+        runWatch = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 200, () => {
+            checkRuns();
+            if (!guidedActive()) {
+                runWatch = 0;
+                return GLib.SOURCE_REMOVE;
             }
+            return GLib.SOURCE_CONTINUE;
+        });
+    }
+
+    function guidedDir() {
+        return `${GLib.get_home_dir()}/.local/share/context-tap`;
+    }
+
+    function helperFile(shell) {
+        return `${guidedDir()}/${shell === 'fish' ? 'g.fish' : 'g.sh'}`;
+    }
+
+    function fileMtime(path) {
+        try {
+            const info = Gio.File.new_for_path(path).query_info(
+                'time::modified', Gio.FileQueryInfoFlags.NONE, null);
+            return info.get_modification_time().tv_sec;
+        } catch {
+            return 0;
+        }
+    }
+
+    function ensureHelper(shell) {
+        const dir = guidedDir();
+        GLib.mkdir_with_parents(dir, 0o755);
+        const path = helperFile(shell);
+        const body = shell === 'fish' ? FISH_HELPER : BASH_HELPER;
+        let current = '';
+        try {
+            const [, bytes] = Gio.File.new_for_path(path).load_contents(null);
+            current = new TextDecoder().decode(bytes);
+        } catch {
+            current = '';
+        }
+        if (current !== body)
+            GLib.file_set_contents(path, body);
+    }
+
+    function helperFresh(pid, shell) {
+        const n = Number(pid);
+        if (!n)
+            return false;
+        const stamp = fileMtime(`${guidedDir()}/shells/${n}`);
+        const helper = fileMtime(helperFile(shell));
+        return stamp > 0 && helper > 0 && stamp >= helper;
+    }
+
+    function pendingPath(pid) {
+        return `${guidedDir()}/shells/${pid}.pending`;
+    }
+
+    function statusPath(pid) {
+        return `${guidedDir()}/shells/${pid}.status`;
+    }
+
+    function writePending(pid, id, count) {
+        GLib.mkdir_with_parents(`${guidedDir()}/shells`, 0o755);
+        GLib.file_set_contents(pendingPath(pid), `${id} ${count}\n`);
+    }
+
+    function readStatusFile(pid) {
+        try {
+            const [, bytes] = Gio.File.new_for_path(statusPath(pid)).load_contents(null);
+            return parseStatus(new TextDecoder().decode(bytes));
+        } catch {
+            return null;
+        }
+    }
+
+    function deleteFile(path) {
+        try {
+            Gio.File.new_for_path(path).delete(null);
+        } catch {
+            /* The file is already gone. */
+        }
+    }
+
+    function ptsOf(pid) {
+        try {
+            const link = GLib.file_read_link(`/proc/${pid}/fd/0`);
+            return /^\/dev\/pts\/\d+$/.test(link) ? link : '';
+        } catch {
+            return '';
+        }
+    }
+
+    function childPids(pid) {
+        try {
+            const file = Gio.File.new_for_path(`/proc/${pid}/task/${pid}/children`);
+            const [, bytes] = file.load_contents(null);
+            return new TextDecoder().decode(bytes).trim().split(/\s+/).filter(Boolean);
+        } catch {
+            return [];
+        }
+    }
+
+    function commOf(pid) {
+        try {
+            const [, bytes] = Gio.File.new_for_path(`/proc/${pid}/comm`).load_contents(null);
+            return new TextDecoder().decode(bytes).trim();
+        } catch {
+            return '';
+        }
+    }
+
+    function findShell(pid, depth = 0) {
+        const id = Number(pid);
+        if (!id || depth > 4)
+            return null;
+        const comm = commOf(id);
+        const tty = ptsOf(id);
+        if (tty && /^(bash|fish|zsh|sh|dash)$/.test(comm))
+            return {tty, pid: id, shell: comm};
+        for (const child of childPids(id)) {
+            const found = findShell(child, depth + 1);
+            if (found)
+                return found;
+        }
+        return tty ? {tty, pid: id, shell: comm || 'bash'} : null;
+    }
+
+    function shellKind(pid, command) {
+        const comm = commOf(pid);
+        if (comm === 'fish' || command === 'fish')
+            return 'fish';
+        return 'bash';
+    }
+
+    function terminalEnd() {
+        if (tmuxContext?.tty && Number(tmuxContext.pid) > 0) {
+            return {
+                tty: tmuxContext.tty,
+                pid: Number(tmuxContext.pid),
+                shell: shellKind(tmuxContext.pid, tmuxContext.shell),
+                paneId: tmuxContext.paneId || '',
+            };
+        }
+        try {
+            const found = contextForPid(pids.get(workingId) || 0, 50);
+            if (found?.tty && Number(found.pid) > 0) {
+                return {
+                    tty: found.tty,
+                    pid: Number(found.pid),
+                    shell: shellKind(found.pid, found.shell),
+                    paneId: found.paneId || '',
+                };
+            }
+        } catch {
+            /* This window is not a tmux client. */
+        }
+        const found = findShell(pids.get(workingId) || 0);
+        if (!found)
+            return null;
+        return {...found, shell: shellKind(found.pid, found.shell), paneId: ''};
+    }
+
+    function killWinch(pid) {
+        const n = Number(pid);
+        if (!n || n < 2)
+            return;
+        try {
+            Gio.Subprocess.new(
+                ['kill', '-WINCH', String(n)],
+                Gio.SubprocessFlags.STDOUT_SILENCE | Gio.SubprocessFlags.STDERR_SILENCE);
+        } catch {
+            /* The shell redraws on the next key if the signal misses. */
+        }
+    }
+
+    function sendEnter(run) {
+        if (run?.paneId)
+            sendToPane(run.paneId, '\n');
+        else if (nativeOn())
+            clients.insertPending(clientId(), '\n');
+        else if (tmuxContext?.paneId)
+            sendToPane(tmuxContext.paneId, '\n');
+    }
+
+    function sendRunText(run, body) {
+        if (run?.paneId)
+            sendToPane(run.paneId, body);
+        else
+            sendRaw(body);
+    }
+
+    function paneText(run) {
+        if (run?.paneId) {
+            try {
+                return capturePane(run.paneId, 2000);
+            } catch {
+                return '';
+            }
+        }
+        return terminalRaw();
+    }
+
+    function failRun(run, error) {
+        run.state = 'lost';
+        run.closed = true;
+        run.phase = 'failed';
+        deleteFile(pendingPath(run.pid));
+        paintRun(run);
+        showError(error);
+    }
+
+    function armRun(run) {
+        if (run.phase === 'arming' || run.phase === 'wait' || run.phase === 'closing')
+            return;
+        run.phase = 'arming';
+        try {
+            writePending(run.pid, run.id, promptCount(run.commandBody));
+            if (!writeConsole(run.tty, consoleStart(run.id, run.name)))
+                throw new Error('Cannot write to the terminal.');
+            killWinch(run.pid);
+        } catch (error) {
+            failRun(run, error);
+            return;
+        }
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, () => {
+            if (run.state === 'running' && run.phase === 'arming') {
+                try {
+                    sendRunText(run, run.commandBody);
+                    run.phase = 'wait';
+                } catch (error) {
+                    failRun(run, error);
+                }
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    function finishPaint(run) {
+        const seconds = Math.max(0, Math.round((Date.now() - run.startedAt) / 1000));
+        const line = consoleDone(run.id, run.code, seconds);
+        writeConsole(run.tty, line);
+        killWinch(run.pid);
+        const parsed = parseRun(`${paneText(run)}\n${line}`, run.id);
+        run.state = 'done';
+        run.seconds = seconds;
+        run.output = commandOutput('', parsed.output, run.commandBody);
+        run.matched = expectOk(run.output, run.expect);
+        paintRun(run);
+        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, () => {
+            try {
+                sendEnter(run);
+            } catch {
+                /* The prompt redraw is optional. */
+            }
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    function advanceRuns() {
+        for (const run of runs.values()) {
+            if (run.state !== 'running' || run.closed)
+                continue;
+            if (run.phase === 'hook') {
+                if (helperFresh(run.pid, run.shellName))
+                    armRun(run);
+                else if (Date.now() - run.startedAt > 4000)
+                    failRun(run, new Error('The terminal did not accept the guided hook.'));
+                continue;
+            }
+            if (run.phase !== 'wait')
+                continue;
+            const status = readStatusFile(run.pid);
+            if (!status || status.id !== run.id)
+                continue;
+            run.code = status.code;
+            run.phase = 'closing';
+            deleteFile(statusPath(run.pid));
+            finishPaint(run);
+        }
+    }
+
+    function runCommand(text, meta = null) {
+        if (!(chatMode === 'guided' && meta)) {
+            try {
+                sendRaw(text);
+            } catch (error) {
+                showError(error);
+            }
+            return;
+        }
+        let body = '';
+        let end = null;
+        try {
+            body = commandBody(text);
+            if (!body)
+                throw new Error('The command is empty.');
+            end = terminalEnd();
+            if (!end?.tty || !end.pid)
+                throw new Error('Cannot write to the terminal.');
+            for (const current of runs.values()) {
+                if (current.state === 'running' && !current.closed && current.pid === end.pid)
+                    throw new Error('A command is still running in this tab.');
+            }
+            ensureHelper(end.shell);
         } catch (error) {
             showError(error);
+            return;
+        }
+        const run = {
+            id: makeRunId(),
+            block: meta.block,
+            unit: meta.unit,
+            name: groupName(text) || 'Command',
+            expect: groupExpect(text),
+            command: text,
+            commandBody: body,
+            before: '',
+            startedAt: Date.now(),
+            state: 'running',
+            code: null,
+            seconds: null,
+            output: '',
+            matched: null,
+            sent: false,
+            closed: false,
+            hold: false,
+            phase: 'hook',
+            tty: end.tty,
+            pid: end.pid,
+            shellName: end.shell,
+            paneId: end.paneId || tmuxContext?.paneId || '',
+            shell: meta.shell || null,
+            shells: meta.shells || [],
+            button: meta.button,
+        };
+        runs.set(run.id, run);
+        paintRun(run);
+        try {
+            if (helperFresh(run.pid, run.shellName))
+                armRun(run);
+            else
+                sendRunText(run, hookLine(run.shellName));
+            watchRuns();
+        } catch (error) {
+            failRun(run, error);
         }
     }
 
@@ -1942,10 +2347,63 @@ export function openWindow(application, services) {
         return Boolean(tmuxContext?.paneId && tmuxContext.state?.type === 'terminal');
     }
 
+    function blockBusy(block) {
+        for (const run of runs.values()) {
+            if (run.block === block && run.state === 'running' && !run.closed)
+                return true;
+        }
+        return false;
+    }
+
     function syncRunButtons() {
         const on = canRun();
-        for (const button of runButtons)
-            button.sensitive = on;
+        for (const button of runButtons) {
+            if (button._ctRunning || (button._ctRunAll && blockBusy(button._ctBlock)))
+                button.sensitive = false;
+            else
+                button.sensitive = on;
+        }
+    }
+
+    function paintSurface(widget, run) {
+        if (!widget)
+            return;
+        widget.remove_css_class('run-good');
+        widget.remove_css_class('run-bad');
+        if (run.state === 'done')
+            widget.add_css_class(run.code === 0 && run.matched !== false ? 'run-good' : 'run-bad');
+        const tip = runTip(run);
+        widget.tooltip_text = tip;
+        const child = widget.get_child?.();
+        if (child && !(child instanceof Gtk.Button))
+            child.tooltip_text = tip;
+    }
+
+    function paintRun(run) {
+        paintSurface(run?.shell, run);
+        for (const shell of run?.shells || [])
+            paintSurface(shell, run);
+        if (run?.button)
+            run.button._ctRunning = run.state === 'running';
+        syncRunButtons();
+    }
+
+    function latestRun(block, unit) {
+        let found = null;
+        for (const run of runs.values()) {
+            if (run.block === block && run.unit === unit)
+                found = run;
+        }
+        return found;
+    }
+
+    function bindRun(block, unit, shell, button) {
+        const run = latestRun(block, unit);
+        if (!run)
+            return;
+        run.shell = shell;
+        run.button = button;
+        paintRun(run);
     }
 
     function dropRunButtons(root) {
@@ -1987,7 +2445,8 @@ export function openWindow(application, services) {
         }
         const enabled = canRun();
         const units = commandUnits(block);
-        for (const unit of units) {
+        const shells = [];
+        units.forEach((unit, index) => {
             const view = new Gtk.Label({
                 xalign: 0,
                 hexpand: true,
@@ -1997,7 +2456,9 @@ export function openWindow(application, services) {
                 margin_bottom: 8,
                 css_classes: ['monospace'],
             });
-            setBody(view, unit);
+            setBody(view, commandBody(unit));
+            const tip = runTip({name: groupName(unit), expect: groupExpect(unit)});
+            view.tooltip_text = tip;
             const run = new Gtk.Button({
                 child: new Gtk.Image({
                     icon_name: 'media-playback-start-symbolic',
@@ -2015,21 +2476,42 @@ export function openWindow(application, services) {
                 child: view,
                 css_classes: ['command-shell'],
                 overflow: Gtk.Overflow.HIDDEN,
+                tooltip_text: tip,
             });
             shell.add_overlay(run);
             parent.append(shell);
-            run.connect('clicked', () => runCommand(unit));
+            shells.push(shell);
+            run.connect('clicked', () => runCommand(unit, {
+                block,
+                unit: index,
+                shell,
+                button: run,
+            }));
             runButtons.push(run);
-        }
+            bindRun(block, index, shell, run);
+        });
         if (units.length > 1) {
             const runAll = new Gtk.Button({
                 label: 'Run All',
                 halign: Gtk.Align.START,
                 sensitive: enabled,
             });
+            runAll._ctRunAll = true;
+            runAll._ctBlock = block;
             parent.append(runAll);
-            runAll.connect('clicked', () => runCommand(block));
+            runAll.connect('clicked', () => runCommand(block, {
+                block,
+                unit: -1,
+                shells,
+                button: runAll,
+            }));
             runButtons.push(runAll);
+            const all = latestRun(block, -1);
+            if (all) {
+                all.shells = shells;
+                all.button = runAll;
+                paintRun(all);
+            }
         }
     }
 
@@ -2299,7 +2781,7 @@ export function openWindow(application, services) {
             titleRow.append(new PromptHead(dateLabel, tokenLabel, copyPrompt));
             wrap.append(titleRow);
             wrap.append(new Gtk.Label({xalign: 0}));
-            setBody(wrap.get_last_child(), message.text);
+            setBody(wrap.get_last_child(), message.summary || message.text);
         }
         return wrap;
     }
@@ -2783,7 +3265,8 @@ export function openWindow(application, services) {
             return;
         }
         try {
-            tmuxContext = contextForPid(pids.get(workingId) || 0);
+            const lines = guidedActive() ? 2000 : 200;
+            tmuxContext = contextForPid(pids.get(workingId) || 0, lines);
         } catch {
             tmuxContext = null;
         }
@@ -2874,6 +3357,7 @@ export function openWindow(application, services) {
         syncPlacement();
         updateContextRow();
         refreshContext();
+        checkRuns();
     }
 
     function syncPlacement() {
@@ -2948,11 +3432,12 @@ export function openWindow(application, services) {
     clients.onContext = appId => {
         if (clients.contextFor(appId)?.text)
             noteData(appId, GLib.get_real_time());
-        if (appId !== workingId && appId !== clientId())
-            return;
-        updateContextRow();
-        revealContext(false);
-        refreshContext();
+        if (appId === workingId || appId === clientId()) {
+            updateContextRow();
+            revealContext(false);
+            refreshContext();
+        }
+        checkRuns();
     };
 
     function syncDockClass() {
@@ -3508,31 +3993,131 @@ export function openWindow(application, services) {
         persistLayout();
     }
 
-    async function sendMessage() {
+    function guidedActive() {
+        for (const run of runs.values()) {
+            if (run.state === 'running' && !run.closed)
+                return true;
+        }
+        return false;
+    }
+
+    function takeUnsent(includeOutput) {
+        const done = [];
+        for (const run of runs.values()) {
+            if (run.sent || run.state !== 'done')
+                continue;
+            done.push(run);
+        }
+        if (!done.length)
+            return {text: '', runs: []};
+        for (const run of done)
+            run.sent = true;
+        return {text: resultsText(done, includeOutput), runs: done};
+    }
+
+    function releaseRuns(list) {
+        for (const run of list ?? []) {
+            run.sent = false;
+            run.closed = false;
+            if (run.state === 'lost')
+                run.state = 'running';
+            paintRun(run);
+        }
+    }
+
+    function terminalRaw() {
+        return terminalContext()?.context?.text ?? '';
+    }
+
+    function checkRuns() {
+        if ([...runs.values()].some(run => run.state === 'running')) {
+            clients.refresh();
+            refreshTmux();
+        }
+        advanceRuns();
+        for (const run of runs.values()) {
+            if (run.state !== 'running' || run.closed)
+                continue;
+            const raw = paneText(run);
+            if (!raw)
+                continue;
+            const parsed = parseRun(raw, run.id);
+            if (parsed.state !== 'done')
+                continue;
+            run.state = 'done';
+            run.code = parsed.code;
+            run.seconds = parsed.seconds;
+            run.output = commandOutput('', parsed.output, run.commandBody);
+            run.matched = expectOk(run.output, run.expect);
+            paintRun(run);
+        }
+        if (sending || chatMode !== 'guided' || guidedActive())
+            return;
+        const ready = [];
+        for (const run of runs.values()) {
+            if (!run.sent && !run.closed && !run.hold && run.state === 'done')
+                ready.push(run);
+        }
+        if (ready.length)
+            queueResults(ready);
+    }
+
+    function queueResults(list) {
+        if (!list.length || sending || !historyReady || !chatgpt.signedIn() || !model)
+            return;
+        const include = decision(allow, 'terminal', terminalKey()) === 'allow';
+        for (const run of list)
+            run.sent = true;
+        sendMessage({
+            body: resultsText(list, include),
+            summary: resultsHeader(list),
+            kind: 'results',
+        }).then(ok => {
+            if (ok)
+                return;
+            for (const run of list) {
+                run.sent = false;
+                run.hold = true;
+            }
+        }).catch(error => {
+            for (const run of list) {
+                run.sent = false;
+                run.hold = true;
+            }
+            showError(error);
+        });
+    }
+
+    async function sendMessage(override = null) {
+        const manual = override == null;
         const buffer = entry.buffer;
         const [start, end] = buffer.get_bounds();
-        const text = buffer.get_text(start, end, false).trim();
+        const text = manual
+            ? buffer.get_text(start, end, false).trim()
+            : String(override.body ?? '').trim();
+        const summary = manual ? '' : String(override.summary ?? '');
+        const kind = manual ? '' : String(override.kind ?? '');
         if (!text || sending)
-            return;
+            return false;
         if (!historyReady) {
             showError(new Error('The chat is still loading.'));
-            return;
+            return false;
         }
         if (!chatgpt.signedIn()) {
             showError(new Error('Sign in with ChatGPT first.'));
-            return;
+            return false;
         }
         if (!model) {
             showError(new Error('No ChatGPT model is available.'));
-            return;
+            return false;
         }
-        if (contextButton.active && pendingAsk().length) {
+        if (manual && contextButton.active && pendingAsk().length) {
             const now = GLib.get_monotonic_time();
             if (!reviewHoldAt || now - reviewHoldAt < 500000) {
                 if (!reviewHoldAt)
                     reviewHoldAt = now;
                 applyContextView();
-                return;
+                return false;
             }
             declinePending();
             reviewHoldAt = 0;
@@ -3549,9 +4134,16 @@ export function openWindow(application, services) {
         send.sensitive = false;
         clearError();
         followBottom = true;
-        buffer.set_text('', -1);
+        if (manual)
+            buffer.set_text('', -1);
         const sentAt = Date.now();
-        messages.push({role: 'user', text, sentAt});
+        const userMessage = {role: 'user', text, sentAt};
+        if (kind === 'results') {
+            userMessage.kind = 'results';
+            if (summary)
+                userMessage.summary = summary;
+        }
+        messages.push(userMessage);
         messages.push({role: 'assistant', text: ''});
         appendMessage(messages[messages.length - 2]);
         appendMessage(messages[messages.length - 1]);
@@ -3563,7 +4155,14 @@ export function openWindow(application, services) {
         if (sendPackages)
             context.push(`User-installed packages:\n${packageInfo}`);
         let prompt = [text, ...context].filter(Boolean).join('\n\n');
-        if (sendTerm)
+        let guidedRuns = [];
+        if (manual && chatMode === 'guided') {
+            const taken = takeUnsent(sendTerm);
+            guidedRuns = taken.runs;
+            if (taken.text)
+                prompt += `\n\n${taken.text}`;
+        }
+        if (sendTerm && kind !== 'results' && !guidedRuns.length)
             prompt += `\n\n${term.head}\n\n\`\`\`\n${term.text}\n\`\`\``;
         const parts = [{type: 'input_text', text: prompt}];
         if (sendShot) {
@@ -3614,7 +4213,7 @@ export function openWindow(application, services) {
                 lastSent.packages = packageInfo;
             if (sendGraphics)
                 lastSent.graphics = graphicsInfo;
-            if (sendTerm)
+            if (sendTerm && kind !== 'results' && !guidedRuns.length)
                 lastSent.terminal.set(terminalKey(), term.text);
             if (sendShot)
                 lastSent.screenshot.set(shotPermitId(), image.timestamp);
@@ -3626,12 +4225,15 @@ export function openWindow(application, services) {
             popMessageView();
             showChatUsage();
             schedulePlace();
-            const [boxStart, boxEnd] = buffer.get_bounds();
-            if (!buffer.get_text(boxStart, boxEnd, false).trim())
-                buffer.set_text(text, -1);
-            entry.grab_focus();
+            if (manual) {
+                const [boxStart, boxEnd] = buffer.get_bounds();
+                if (!buffer.get_text(boxStart, boxEnd, false).trim())
+                    buffer.set_text(text, -1);
+                entry.grab_focus();
+            }
+            releaseRuns(guidedRuns);
             showError(error);
-            return;
+            return false;
         } finally {
             sending = false;
             send.sensitive = true;
@@ -3642,6 +4244,7 @@ export function openWindow(application, services) {
         } catch (error) {
             showError(error);
         }
+        return true;
     }
 
     send.connect('clicked', () => {
@@ -3714,6 +4317,8 @@ export function openWindow(application, services) {
             GLib.source_remove(widthSave);
         if (applyWidthTimer)
             GLib.source_remove(applyWidthTimer);
+        if (runWatch)
+            GLib.source_remove(runWatch);
         const liveWidth = window.get_width();
         if (liveWidth > 1) {
             if (contextOpen)

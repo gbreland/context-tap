@@ -47,6 +47,14 @@ This is the details of all the tokens and prompts for the current chat session. 
 
 ---
 
+## Modes
+
+The Mode control sits beside the model menu. The button shows **S** or **G**. The list shows Standard and Guided. The choice is saved in `layout.json`.
+
+Standard is the current behavior. You click Run, then you send the next prompt yourself.
+
+Guided sends the command by itself. Context Tap writes a colored start line before it and a colored done line after it. The command card shows the command. A finished command turns dark green or dark red. Hover shows success or failure, the check, and the time. Context Tap sends those results when every group in the newest reply is done, when a group exits with a code other than 0, or when the output misses a `# expect:` check. You can type a prompt at any time. Finished results that were not sent go with that prompt. A run with no result is reported as "no done line". Nothing runs until you click Run.
+
 ## Install
 
 Context Tap has two parts: the app and a GNOME Shell extension. The extension docks the window, keeps it on top, and reads window focus. Run `shell/install.sh` in one of three modes based on how you want it installed.

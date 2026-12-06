@@ -45,6 +45,10 @@ function turnRow(turn) {
         row.cacheWriteTokens = cacheWrite;
     if (typeof turn?.sentText === 'string' && turn.sentText)
         row.sentText = turn.sentText;
+    if (turn?.kind === 'results')
+        row.kind = 'results';
+    if (typeof turn?.summary === 'string' && turn.summary)
+        row.summary = turn.summary;
     return row;
 }
 
@@ -112,6 +116,8 @@ export function turnsFrom(messages) {
             cachedTokens: user.cachedTokens,
             cacheWriteTokens: user.cacheWriteTokens,
             sentText: user.sentText,
+            kind: user.kind,
+            summary: user.summary,
         }));
     }
     return turns;
@@ -137,6 +143,10 @@ export function zipMessages(items, turns) {
                 message.cacheWriteTokens = cacheWrite;
             if (typeof turns?.[turn]?.sentText === 'string' && turns[turn].sentText)
                 message.sentText = turns[turn].sentText;
+            if (turns?.[turn]?.kind === 'results')
+                message.kind = 'results';
+            if (typeof turns?.[turn]?.summary === 'string' && turns[turn].summary)
+                message.summary = turns[turn].summary;
             messages.push(message);
         } else if (item?.role === 'assistant') {
             const elapsed = Number(turns?.[turn]?.elapsedMs);

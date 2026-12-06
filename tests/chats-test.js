@@ -38,5 +38,11 @@ assert(counted[0].inputTokens === 1200 && counted[1].outputTokens === 40, JSON.s
 assert(turnsFrom(counted)[0].inputTokens === 1200 && turnsFrom(counted)[0].outputTokens === 40, 'usage turns');
 assert(normalizeIndex({chats: [{id: 4, turns: [{inputTokens: 3.2, outputTokens: -1}]}]}).chats[0].turns[0].inputTokens === 3, 'usage normalize');
 assert(normalizeIndex({chats: [{id: 4}]}).chats[0].id === '4', 'id string');
+const guided = zipMessages([
+    {role: 'user', text: '# Check\nexit 0 · 6s'},
+    {role: 'assistant', text: 'The check passed.'},
+], [{sentAt: 9, elapsedMs: 400, kind: 'results', summary: 'Results · Exit 0 · 6s'}]);
+assert(guided[0].kind === 'results' && guided[0].summary === 'Results · Exit 0 · 6s', JSON.stringify(guided[0]));
+assert(turnsFrom(guided)[0].kind === 'results' && turnsFrom(guided)[0].summary === 'Results · Exit 0 · 6s', 'kind turn');
 
 print('chat tests passed');

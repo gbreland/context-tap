@@ -38,6 +38,16 @@ Ptyxis exports this on `org.gnome.Ptyxis` or `org.gnome.Ptyxis.Devel`.
 
 `InsertPending` writes `text` to the focused terminal. A newline is Enter. The call presents that window and focuses the terminal.
 
+## Guided runs
+
+Guided mode does not add a D-Bus method. Run still uses `InsertPending` or tmux `send-keys` for the command only. Context Tap writes the start line to the terminal before the command. It writes the done line after the command. Those lines are terminal output. They are not shell commands.
+
+- `▶ CT_START <id>  <name>`
+- `✔ CT_DONE <id>  exit <n>  <s>s` when the exit code is 0
+- `✘ CT_DONE <id>  exit <n>  <s>s` when the exit code is not 0
+
+`<id>` is 8 hex digits. The output is the text between the start line and the done line. While a guided run is waiting, a tmux capture reads 2000 lines instead of 200.
+
 ## org.contexttap.ContextTap.Shell1
 
 Well-known name: `org.contexttap.ContextTap.Shell`
