@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 #[cfg(target_os = "macos")]
 use std::time::Duration;
@@ -26,14 +27,46 @@ pub struct DesktopShell {
     cache: Arc<Mutex<Cache>>,
 }
 
+fn placement_path() -> PathBuf {
+    dirs::state_dir()
+        .or_else(dirs::data_dir)
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("context-tap")
+        .join("placement.json")
+}
+
+fn stored_placement() -> (String, bool) {
+    let Ok(text) = std::fs::read_to_string(placement_path()) else {
+        return ("left".into(), true);
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return ("left".into(), true);
+    };
+    let mode = match value.get("mode").and_then(|item| item.as_str()) {
+        Some(mode) => placement_mode(mode),
+        None => "left".into(),
+    };
+    let above = value.get("above").and_then(|item| item.as_bool()).unwrap_or(true);
+    (mode, above)
+}
+
+fn store_placement(mode: &str, above: bool) {
+    let path = placement_path();
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::write(path, serde_json::json!({ "mode": mode, "above": above }).to_string());
+}
+
 impl DesktopShell {
     pub fn open() -> Self {
+        let (mode, above) = stored_placement();
         Self {
             cache: Arc::new(Mutex::new(Cache {
                 shots: HashMap::new(),
-                mode: "left".into(),
-                above: true,
-                width: 360,
+                mode,
+                above,
+                width: 380,
                 last_app: String::new(),
                 #[cfg(windows)]
                 appbar: false,
@@ -90,6 +123,7 @@ impl super::ShellHost for DesktopShell {
             cache.above = above;
             cache.width
         };
+        store_placement(&mode, above);
         apply_placement(window, &self.cache, &mode, above, width)
     }
 

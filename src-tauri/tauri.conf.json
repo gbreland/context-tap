@@ -17,6 +17,8 @@
         "decorations": false,
         "width": 380,
         "height": 780,
+        "x": 0,
+        "y": 0,
         "minWidth": 240,
         "resizable": true
       }

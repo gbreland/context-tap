@@ -10,6 +10,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use tauri::Manager;
 
+use types::Placement;
+
 #[cfg(target_os = "linux")]
 fn claim_desktop_id() {
     let id = std::ffi::CString::new(types::ASSISTANT_ID).expect("desktop id");
@@ -32,10 +34,18 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            let host = platform::open();
+            let mut host = platform::open();
             host.watch_focus(app.handle().clone());
-            if let (Ok(place), Some(window)) = (host.get_placement(), app.get_webview_window("main")) {
-                let _ = window.set_always_on_top(place.above);
+            if let Some(window) = app.get_webview_window("main") {
+                let place = host.get_placement().unwrap_or(Placement {
+                    mode: "left".into(),
+                    above: true,
+                });
+                #[cfg(windows)]
+                if let Ok(size) = window.outer_size() {
+                    let _ = host.set_width(&window, size.width as i32);
+                }
+                let _ = host.set_placement(&window, &place.mode, place.above);
                 #[cfg(target_os = "linux")]
                 platform::stop_edge_resize(&window);
             }
