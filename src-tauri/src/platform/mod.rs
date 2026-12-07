@@ -30,6 +30,16 @@ pub fn stop_edge_resize(window: &WebviewWindow) {
     linux::stop_edge_resize(window);
 }
 
+#[cfg(windows)]
+pub fn reclaim_desktop_arg() -> bool {
+    desktop::reclaim_desktop_arg()
+}
+
+#[cfg(windows)]
+pub fn reclaim_stale_desktop() {
+    desktop::reclaim_stale_desktop();
+}
+
 pub fn open() -> Box<dyn ShellHost> {
     #[cfg(target_os = "linux")]
     {

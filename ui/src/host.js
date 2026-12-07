@@ -7,6 +7,10 @@ export function onFocus(handler) {
     return listen('focus-changed', event => handler(event.payload));
 }
 
+export function onPlacement(handler) {
+    return listen('placement-changed', event => handler(event.payload));
+}
+
 export function onDelta(handler) {
     return listen('chat-delta', event => handler(event.payload));
 }

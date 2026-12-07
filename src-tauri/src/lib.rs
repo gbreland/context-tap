@@ -29,6 +29,12 @@ extern "C" {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    #[cfg(windows)]
+    if platform::reclaim_desktop_arg() {
+        return;
+    }
+    #[cfg(windows)]
+    platform::reclaim_stale_desktop();
     #[cfg(target_os = "linux")]
     claim_desktop_id();
     tauri::Builder::default()

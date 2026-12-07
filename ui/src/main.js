@@ -9,7 +9,7 @@ import {
 import { GUIDED_TEXT, TERMINAL_ACTION_TEXT } from './logic/markdown.js';
 import { commandUnits, withEnter } from './logic/insert.js';
 import { isShellLang, isTerminalAction, markdownBlocks } from './logic/markdown.js';
-import { ASSISTANT_ID, host, onDelta, onFocus, onSignInFailed, onSignedIn } from './host.js';
+import { ASSISTANT_ID, host, onDelta, onFocus, onPlacement, onSignInFailed, onSignedIn } from './host.js';
 
 const POLICY = 'Give only the next step, then wait. Do not give a full lecture or the later steps. You can read application context. You cannot directly control apps or send anything to them automatically. A command or action can be suggested to the user and they will be able to click on the action to send it to the application.';
 
@@ -289,6 +289,54 @@ function syncResize() {
     grip.classList.toggle('left', dockMode === 'left');
     grip.classList.toggle('right', dockMode === 'right');
 }
+
+$('resize').addEventListener('pointerdown', event => {
+    if (event.button !== 0 || (dockMode !== 'left' && dockMode !== 'right'))
+        return;
+    event.preventDefault();
+    event.stopPropagation();
+    const grip = $('resize');
+    const startX = event.screenX;
+    const side = dockMode;
+    let startWidth = 0;
+    let scale = 1;
+    let ready = false;
+    const waiting = [];
+    grip.setPointerCapture(event.pointerId);
+    Promise.all([
+        host.beginResize(),
+        getCurrentWindow().scaleFactor(),
+        getCurrentWindow().outerSize(),
+    ]).then(([, factor, size]) => {
+        scale = factor || 1;
+        startWidth = size.width;
+        ready = true;
+        for (const x of waiting)
+            host.setWidth(widthAt(x)).catch(() => {});
+        waiting.length = 0;
+    }).catch(showError);
+    const widthAt = screenX => {
+        const delta = Math.round((screenX - startX) * scale);
+        const next = side === 'right' ? startWidth - delta : startWidth + delta;
+        return Math.max(210, next);
+    };
+    const move = ev => {
+        if (!ready)
+            waiting.push(ev.screenX);
+        else
+            host.setWidth(widthAt(ev.screenX)).catch(() => {});
+    };
+    const up = ev => {
+        grip.removeEventListener('pointermove', move);
+        grip.removeEventListener('pointerup', up);
+        grip.removeEventListener('pointercancel', up);
+        const done = ready ? host.setWidth(widthAt(ev.screenX)) : Promise.resolve();
+        done.finally(() => host.finishResize()).catch(showError);
+    };
+    grip.addEventListener('pointermove', move);
+    grip.addEventListener('pointerup', up);
+    grip.addEventListener('pointercancel', up);
+});
 
 function syncRunButtons() {
     const on = terminalOn();
@@ -1183,6 +1231,11 @@ document.addEventListener('click', event => {
         closePromptStats();
 });
 onFocus(event => onFocusChange(event).catch(showError));
+onPlacement(place => {
+    dockMode = place.mode || 'off';
+    $('above').checked = place.above !== false;
+    paintHeader();
+});
 onSignedIn(() => location.reload());
 onSignInFailed(message => showError(new Error(String(message || 'ChatGPT login failed.'))));
 boot().catch(showError);
