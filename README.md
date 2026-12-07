@@ -55,7 +55,108 @@ Standard is the current behavior. You click Run, then you send the next prompt y
 
 Guided sends the command by itself. Context Tap writes a colored start line before it and a colored done line after it. The command card shows the command. A finished command turns dark green or dark red. Hover shows success or failure, the check, and the time. Context Tap sends those results when every group in the newest reply is done, when a group exits with a code other than 0, or when the output misses a `# expect:` check. You can type a prompt at any time. Finished results that were not sent go with that prompt. A run with no result is reported as "no done line". Nothing runs until you click Run.
 
-## Install
+## Windows build (cross-desktop branch)
+
+The Windows version uses Tauri 2 with a Rust native backend and a Vite JavaScript frontend. No GNOME extension or WSL is required. These instructions are for building from source on Windows 11.
+
+### Install prerequisites (one time)
+
+From PowerShell, install Git, Node.js LTS, Rustup, and PowerShell 7:
+
+```powershell
+winget install --id Git.Git -e; winget install --id OpenJS.NodeJS.LTS -e; winget install --id Rustlang.Rustup -e; winget install --id Microsoft.PowerShell -e
+```
+
+Install the Microsoft C++ Build Tools with the **Desktop development with C++** workload, including MSVC and a Windows SDK. Accept the default MSVC Rust toolchain when setting up Rustup. See the [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows) for setup details. Microsoft Edge WebView2 Runtime is also required; it is normally already present on Windows 11.
+
+For terminal integration, install psmux, the native Windows tmux-compatible multiplexer:
+
+```powershell
+winget install --id marlocarlo.psmux -e
+```
+
+Open a new PowerShell 7 session (`pwsh`) after installation so that it inherits the updated PATH. Verify the tools:
+
+```powershell
+git --version; node --version; npm --version; rustc --version; cargo --version; tmux -V
+```
+
+If a newly installed command is not found, restart the terminal (and its host application if necessary). To refresh PATH in the current session instead, use the following command, noting that it replaces any session-specific PATH customizations:
+
+```powershell
+$env:Path = [Environment]::GetEnvironmentVariable("Path","Machine") + ";" + [Environment]::GetEnvironmentVariable("Path","User")
+```
+
+### Clone, build and run
+
+Use PowerShell 7 for the following commands. The `&&` operator stops the chain when a command fails. Start in the directory that should contain the repository; Git creates the `context-tap` directory automatically.
+
+```powershell
+git clone -b cross-desktop https://github.com/gbreland/context-tap.git && cd context-tap && npm --prefix ui install && npm --prefix ui run build && cargo run --manifest-path src-tauri/Cargo.toml
+```
+
+All subsequent commands assume the repository root is the current directory (the directory containing both `ui` and `src-tauri`).
+
+- `npm --prefix ui install` installs the frontend dependencies defined in `ui/package.json`.
+- `npm --prefix ui run build` builds the frontend into `ui/dist`, which the Tauri configuration uses as its frontend assets.
+- `cargo run --manifest-path src-tauri/Cargo.toml` compiles the native Rust application and launches it. The first build downloads and compiles Rust dependencies; later builds are incremental.
+
+Node.js and Cargo are build-time tools, not requirements for running the compiled application.
+
+### Update and rebuild
+
+Close the running application before rebuilding. From the repository root:
+
+```powershell
+git pull --ff-only && npm --prefix ui install && npm --prefix ui run build && cargo run --manifest-path src-tauri/Cargo.toml
+```
+
+If frontend dependencies have not changed, the install step can be skipped:
+
+```powershell
+npm --prefix ui run build && cargo run --manifest-path src-tauri/Cargo.toml
+```
+
+### Tests and release build
+
+Run the frontend and Rust tests:
+
+```powershell
+npm --prefix ui test && npm --prefix ui run build && cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+Build an optimized executable:
+
+```powershell
+npm --prefix ui run build && cargo build --release --manifest-path src-tauri/Cargo.toml
+```
+
+With Cargo's default target directory, the executable is `src-tauri/target/release/context-tap.exe`. This builds the executable, not a Windows installer.
+
+### Troubleshooting
+
+- **npm cannot find package.json:** Check that `Test-Path .\ui\package.json` returns `True`. Do not clone the repository inside an existing checkout.
+- **npm.ps1 is blocked:** Use `npm.cmd` instead of `npm`, without changing your execution policy.
+- **cargo or tmux is not recognized:** Verify installation and refresh PATH or restart the terminal host.
+- **Rust linker errors:** Verify the Visual C++ build workload and Windows SDK are installed, and that Rust uses the MSVC toolchain.
+- **Terminal integration:** Start a test session with `tmux new-session -s test`. Restart Context Tap if it was launched before psmux was installed.
+- **Desktop space remains reserved after Context Tap exits:** If the application is no longer running but the desktop work area remains reduced, restarting Windows Explorer can restore it. This temporarily interrupts the desktop and taskbar:
+
+  ```powershell
+  Stop-Process -Name explorer -Force; Start-Process explorer.exe
+  ```
+
+### GitHub write access (contributors)
+
+For an HTTPS clone, Git Credential Manager (included with Git for Windows) can authenticate through your browser:
+
+```powershell
+git credential-manager github login
+```
+
+Configure your Git commit name and email separately using `git config --global user.name` and `git config --global user.email`. Use your own GitHub-associated identity. Verify push access without changing the remote branch using `git push --dry-run origin cross-desktop`.
+
+## Linux / GNOME installation
 
 Context Tap has two parts: the app and a GNOME Shell extension. The extension docks the window, keeps it on top, and reads window focus. Run `shell/install.sh` in one of three modes based on how you want it installed.
 
