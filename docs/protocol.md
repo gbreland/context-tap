@@ -104,6 +104,14 @@ The extension captures an app when that app gains focus. If the focused app is C
 
 `FocusApp` activates the window whose app id matches `app_id`. The assistant calls it after Run or Run All. The method is available after the next login.
 
+## Desktop host
+
+The Tauri app keeps these calls. On GNOME they are the D-Bus methods above. On Windows 11 and macOS the Rust host does the same jobs in-process.
+
+`GetState` and `InsertPending` stay the terminal calls. On Linux, Ptyxis still answers them on `Client1`. Other terminals use tmux. Windows uses psmux with the same command text. macOS uses tmux.
+
+`SetPlacement` mode `left` or `right` reserves the work area on GNOME and Windows. On macOS the same call only keeps the panel on top. It does not reserve desktop space.
+
 ## Slots
 
 The assistant keeps three kinds of context:

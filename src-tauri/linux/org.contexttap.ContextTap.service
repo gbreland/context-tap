@@ -1,0 +1,3 @@
+[D-BUS Service]
+Name=org.contexttap.ContextTap
+Exec=/usr/bin/context-tap

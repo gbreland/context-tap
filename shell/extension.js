@@ -6,11 +6,44 @@ import Cogl from 'gi://Cogl';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
+import Mtk from 'gi://Mtk';
 import Shell from 'gi://Shell';
 
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+
+const DockConstraint = GObject.registerClass({
+    Implements: [Meta.ExternalConstraint],
+}, class DockConstraint extends GObject.Object {
+    constructor() {
+        super();
+        this.slot = null;
+        this.hits = 0;
+        this.error = '';
+    }
+
+    vfunc_constrain(_window, info) {
+        const slot = this.slot;
+        if (!slot)
+            return false;
+        try {
+            info.set_rect(new Mtk.Rectangle({
+                x: slot.x,
+                y: slot.y,
+                width: slot.width,
+                height: slot.height,
+            }));
+            this.hits += 1;
+            this.error = '';
+            return true;
+        } catch (error) {
+            this.error = String(error);
+            return false;
+        }
+    }
+});
 
 const ASSISTANT = 'org.contexttap.ContextTap';
 const DESKTOP_ID = 'org.gnome.Desktop';
@@ -51,6 +84,8 @@ const XML = `
     <method name="SetWidth">
       <arg type="i" name="width" direction="in"/>
     </method>
+    <method name="BeginResize"/>
+    <method name="FinishResize"/>
     <method name="FocusSelf"/>
     <signal name="FocusChanged">
       <arg type="s" name="app_id"/>
@@ -94,6 +129,26 @@ function storedWidth() {
         return width >= 1 ? width : 0;
     } catch {
         return 0;
+    }
+}
+
+function rememberDockWidth(width) {
+    try {
+        const path = GLib.build_filenamev([
+            GLib.get_user_data_dir(), 'context-tap', 'layout.json']);
+        let data = {};
+        try {
+            const [, bytes] = Gio.File.new_for_path(path).load_contents(null);
+            data = JSON.parse(new TextDecoder().decode(bytes));
+        } catch {
+            data = {};
+        }
+        data.width = Math.max(210, Math.round(width));
+        const bytes = new TextEncoder().encode(JSON.stringify(data));
+        Gio.File.new_for_path(path).replace_contents(
+            bytes, null, false, Gio.FileCreateFlags.PRIVATE, null);
+    } catch (error) {
+        console.error(`Context Tap could not store the width: ${error}`);
     }
 }
 
@@ -179,6 +234,8 @@ export default class GnomeAiAssistantExtension extends Extension {
         this._mode = saved.mode;
         this._above = saved.above;
         this._freeOrigin = null;
+        this._strutIdle = 0;
+        this._resizing = false;
         this._placeIdle = 0;
         this._placeTries = 0;
         this._current = global.display.focus_window;
@@ -429,6 +486,12 @@ export default class GnomeAiAssistantExtension extends Extension {
                 invocation.return_value(new GLib.Variant('()', []));
             } else if (method === 'SetWidth') {
                 this._setWidth(params.deepUnpack()[0]);
+                invocation.return_value(new GLib.Variant('()', []));
+            } else if (method === 'BeginResize') {
+                this._beginResize();
+                invocation.return_value(new GLib.Variant('()', []));
+            } else if (method === 'FinishResize') {
+                this._finishResize();
                 invocation.return_value(new GLib.Variant('()', []));
             } else if (method === 'FocusSelf') {
                 this._focusSelf();
@@ -1270,12 +1333,15 @@ export default class GnomeAiAssistantExtension extends Extension {
         const width = wanted
             ? Math.min(Math.max(wanted, 210), Math.max(210, monitor.width))
             : chosenWidth(win, monitor);
-        const x = this._mode === 'left' ? monitor.x : monitor.x + monitor.width - width;
+        const edge = this._mode === 'left' ? monitor.x : monitor.x + monitor.width;
+        const x = this._mode === 'left' ? edge : edge - width;
         return {
             x,
             y: monitor.y + top,
             width,
             height: Math.max(1, monitor.height - top),
+            side: this._mode,
+            edge,
         };
     }
 
@@ -1294,23 +1360,77 @@ export default class GnomeAiAssistantExtension extends Extension {
         return 0;
     }
 
+    _sameFrame(frame, slot) {
+        return Boolean(frame && slot
+            && frame.x === slot.x && frame.y === slot.y
+            && frame.width === slot.width && frame.height === slot.height);
+    }
+
+    _moveFrame(win, slot) {
+        try {
+            if (!win || !slot || win.get_monitor() < 0)
+                return;
+            win.move_resize_frame(true, slot.x, slot.y, slot.width, slot.height);
+        } catch (error) {
+            console.error(`Context Tap could not place the window: ${error}`);
+        }
+    }
+
+    _useSlot(slot) {
+        this._dockedRect = slot;
+        if (this._dockConstraint)
+            this._dockConstraint.slot = slot;
+    }
+
+    _ensureConstraint(win) {
+        if (this._constraintWindow === win && this._dockConstraint)
+            return;
+        this._dropConstraint();
+        try {
+            this._dockConstraint = new DockConstraint();
+            win.add_external_constraint(this._dockConstraint);
+            this._constraintWindow = win;
+        } catch (error) {
+            this._dockConstraint = null;
+            this._constraintWindow = null;
+            console.error(`Context Tap could not hold the dock: ${error}`);
+        }
+    }
+
+    _dropConstraint() {
+        if (this._constraintWindow && this._dockConstraint) {
+            try {
+                this._constraintWindow.remove_external_constraint(this._dockConstraint);
+            } catch {
+                /* The window is already gone. */
+            }
+        }
+        this._dockConstraint = null;
+        this._constraintWindow = null;
+    }
+
     _placeDock(win, width = null) {
         const slot = this._dockSlot(win, width);
         if (!slot)
             return;
         const frame = win.get_frame_rect();
-        const ready = this._above
-            ? win.get_window_type() === Meta.WindowType.DOCK && this._strut
-            : win.get_window_type() !== Meta.WindowType.DOCK && !this._strut;
-        if (ready && frame.x === slot.x && frame.y === slot.y
-            && frame.width === slot.width && frame.height === slot.height)
+        const wantsStrut = Boolean(this._above);
+        const strutOk = wantsStrut ? Boolean(this._strut) : !this._strut;
+        const held = wantsStrut ? Boolean(this._dockConstraint) : !this._dockConstraint;
+        if (strutOk && held && this._sameFrame(frame, slot))
             return;
-        this._dockedRect = slot;
+        this._useSlot(slot);
         this._holdPlacement();
-        this._removeStrut();
         this._forceNormal(win);
-        win.move_resize_frame(true, slot.x, slot.y, slot.width, slot.height);
+        if (wantsStrut)
+            this._ensureConstraint(win);
+        else
+            this._dropConstraint();
+        this._useSlot(slot);
+        this._removeStrut();
         this._settleTries = 0;
+        this._pinTries = 0;
+        this._moveFrame(win, slot);
         this._queueSettle(win);
     }
 
@@ -1326,28 +1446,47 @@ export default class GnomeAiAssistantExtension extends Extension {
 
     _settle(win) {
         const slot = this._dockedRect;
-        if (!win || !slot || (this._mode !== 'left' && this._mode !== 'right'))
+        if (this._resizing || !win || !slot || (this._mode !== 'left' && this._mode !== 'right'))
             return;
-        const frame = win.get_frame_rect();
-        const placed = frame.x === slot.x && frame.y === slot.y
-            && frame.width === slot.width && frame.height === slot.height;
-        if (!placed && this._settleTries < 12) {
+        this._useSlot(slot);
+        const placed = this._sameFrame(win.get_frame_rect(), slot);
+        if (!placed && this._settleTries < 8) {
             this._settleTries += 1;
             this._holdPlacement();
-            this._forceNormal(win);
-            win.move_resize_frame(true, slot.x, slot.y, slot.width, slot.height);
+            this._moveFrame(win, slot);
             this._queueSettle(win);
             return;
         }
         if (!this._above)
             return;
-        if (!placed) {
-            const monitor = global.display.get_monitor_geometry(win.get_monitor());
-            slot.width = frame.width;
-            slot.x = this._mode === 'left' ? monitor.x : monitor.x + monitor.width - frame.width;
-        }
-        this._setDockType(win);
         this._syncStrut(win);
+        this._holdPlacement();
+        this._pinTries = 0;
+        this._queuePin(win);
+    }
+
+    _queuePin(win) {
+        if (this._pinIdle)
+            GLib.source_remove(this._pinIdle);
+        this._pinIdle = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, () => {
+            this._pinIdle = 0;
+            this._pinBack(win);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _pinBack(win) {
+        const slot = this._dockedRect;
+        if (!win || !slot || !this._above || (this._mode !== 'left' && this._mode !== 'right'))
+            return;
+        if (this._sameFrame(win.get_frame_rect(), slot))
+            return;
+        if (this._pinTries >= 4)
+            return;
+        this._pinTries += 1;
+        this._holdPlacement();
+        this._moveFrame(win, slot);
+        this._queuePin(win);
     }
 
     _syncStrut(win) {
@@ -1426,7 +1565,12 @@ export default class GnomeAiAssistantExtension extends Extension {
             GLib.source_remove(this._pinIdle);
             this._pinIdle = 0;
         }
+        if (this._strutIdle) {
+            GLib.source_remove(this._strutIdle);
+            this._strutIdle = 0;
+        }
         this._removeStrut();
+        this._dropConstraint();
         try {
             for (const win of this._assistantWindows())
                 this._forceNormal(win);
@@ -1435,15 +1579,44 @@ export default class GnomeAiAssistantExtension extends Extension {
         }
     }
 
+    _beginResize() {
+        this._resizing = true;
+        if (this._pinIdle) {
+            GLib.source_remove(this._pinIdle);
+            this._pinIdle = 0;
+        }
+        if (this._strutIdle) {
+            GLib.source_remove(this._strutIdle);
+            this._strutIdle = 0;
+        }
+        this._holdPlacement();
+        this._removeStrut();
+    }
+
+    _finishResize() {
+        this._resizing = false;
+        const slot = this._dockedRect;
+        if (slot)
+            rememberDockWidth(slot.width);
+        if (!this._above || (this._mode !== 'left' && this._mode !== 'right'))
+            return;
+        for (const win of this._assistantWindows()) {
+            this._holdPlacement();
+            if (slot)
+                this._moveFrame(win, slot);
+            this._syncStrut(win);
+            if (slot)
+                this._moveFrame(win, slot);
+        }
+    }
+
     _resizeDock(win, width) {
         const slot = this._dockSlot(win, width);
         if (!slot)
             return;
-        this._dockedRect = slot;
+        this._useSlot(slot);
         this._holdPlacement();
-        win.move_resize_frame(true, slot.x, slot.y, slot.width, slot.height);
-        if (this._above)
-            this._syncStrut(win);
+        this._moveFrame(win, slot);
     }
 
     _setWidth(width) {
@@ -1491,6 +1664,8 @@ export default class GnomeAiAssistantExtension extends Extension {
     }
 
     _releaseIfMoved(win, fromUser = false) {
+        if (this._resizing)
+            return;
         if (this._mode !== 'left' && this._mode !== 'right')
             return;
         if (!fromUser && (this._holding || this._pinIdle))
@@ -1512,12 +1687,17 @@ export default class GnomeAiAssistantExtension extends Extension {
         }
         if (fromUser && nearEdge && this._dockedRect) {
             const top = this._panelInset(monitor);
-            this._dockedRect = {
-                x: this._mode === 'left' ? monitor.x : monitor.x + monitor.width - frame.width,
+            const edge = this._mode === 'left' ? monitor.x : monitor.x + monitor.width;
+            this._useSlot({
+                x: this._mode === 'left' ? edge : edge - frame.width,
                 y: monitor.y + top,
                 width: frame.width,
                 height: Math.max(1, monitor.height - top),
-            };
+                side: this._mode,
+                edge,
+            });
+            if (this._above)
+                this._syncStrut(win);
         }
         this._pinDock(win);
     }

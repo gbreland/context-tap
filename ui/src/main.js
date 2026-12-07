@@ -1,0 +1,1188 @@
+import { getCurrentWindow } from '@tauri-apps/api/window';
+import { ageLabel, elapsedLabel } from './logic/age.js';
+import { allowFrom, decision, decide } from './logic/context.js';
+import { chatTitle, emptyIndex, normalizeIndex, upsertChat } from './logic/chats.js';
+import {
+    BASH_HELPER, FISH_HELPER, commandBody, commandOutput, consoleDone, consoleStart,
+    expectOk, groupExpect, groupName, hookLine, makeRunId, parseRun, promptCount, resultsHeader, resultsText,
+} from './logic/guided.js';
+import { GUIDED_TEXT, TERMINAL_ACTION_TEXT } from './logic/markdown.js';
+import { commandUnits, withEnter } from './logic/insert.js';
+import { isShellLang, isTerminalAction, markdownBlocks } from './logic/markdown.js';
+import { ASSISTANT_ID, host, onDelta, onFocus, onSignInFailed, onSignedIn } from './host.js';
+
+const POLICY = 'Give only the next step, then wait. Do not give a full lecture or the later steps. You can read application context. You cannot directly control apps or send anything to them automatically. A command or action can be suggested to the user and they will be able to click on the action to send it to the application.';
+
+const RUN_RULE = 'When a terminal is connected, every command the user can run goes in one fenced block that starts with ```bash terminal-action. Inline code does not make a Run button. A sample or an example they asked to run uses that fence. A blank line starts another Run button. The app shows Run All for more than one command.';
+
+const $ = id => document.getElementById(id);
+const history = $('history');
+const errorBox = $('error');
+
+let allow = allowFrom(null);
+let facts = { host: '', packages: '', graphics: '' };
+let messages = [];
+let chats = emptyIndex();
+let chatId = '';
+let model = '';
+let mode = 'standard';
+let working = { appId: '', name: '', title: '', pid: 0 };
+let terminal = null;
+let shots = new Map();
+let shotAt = new Map();
+let runs = new Map();
+let sending = false;
+let followBottom = true;
+let painting = false;
+let placing = false;
+let streamFrame = 0;
+let placeFrame = 0;
+let cacheKey = '';
+let signedIn = false;
+let profile = { name: '', email: '' };
+let dockMode = 'left';
+let submitCtrl = false;
+let scheme = 'default';
+
+function showError(error) {
+    const text = error?.message || String(error || '');
+    errorBox.hidden = !text;
+    errorBox.textContent = text;
+}
+
+function setStatus(text) {
+    if (!text)
+        return;
+    showError(text);
+}
+
+async function loadJson(name, fallback) {
+    const text = await host.readData(name);
+    if (!text)
+        return fallback;
+    try {
+        return JSON.parse(text);
+    } catch {
+        return fallback;
+    }
+}
+
+function shotId() {
+    return working.appId && working.appId !== ASSISTANT_ID ? working.appId : '';
+}
+
+function terminalOn() {
+    return terminal?.kind === 'terminal' && Boolean(terminal.text?.trim());
+}
+
+function actionsOn() {
+    return terminalOn() && decision(allow, 'terminalInstructions') === 'allow';
+}
+
+function developerText() {
+    const parts = [POLICY];
+    if (terminalOn()) {
+        parts.push(RUN_RULE);
+        if (actionsOn())
+            parts.push(TERMINAL_ACTION_TEXT);
+        if (mode === 'guided')
+            parts.push(GUIDED_TEXT);
+    }
+    if (facts.graphics && decision(allow, 'graphics') === 'allow')
+        parts.push(facts.graphics);
+    if (facts.host && decision(allow, 'host') === 'allow')
+        parts.push(facts.host);
+    return parts.filter(Boolean).join('\n\n');
+}
+
+function tokenCountText(count) {
+    const number = Math.round(Number(count));
+    if (!Number.isFinite(number))
+        return '';
+    const value = Math.abs(number);
+    const sign = number < 0 ? '-' : '';
+    if (value < 1000)
+        return `${sign}${value}`;
+    const scale = value >= 1e9 ? 1e9 : value >= 1e6 ? 1e6 : 1e3;
+    const suffix = value >= 1e9 ? 'b' : value >= 1e6 ? 'm' : 'k';
+    const scaled = value / scale;
+    return `${sign}${scaled >= 100 ? Math.floor(scaled) : (Math.floor(scaled * 10) / 10).toFixed(1)}${suffix}`;
+}
+
+function detailCount(count) {
+    const number = Math.round(Number(count));
+    return Number.isFinite(number) ? number.toLocaleString('en-US') : '';
+}
+
+function percentNumber(part, whole) {
+    if (!Number.isFinite(part) || !Number.isFinite(whole) || whole <= 0)
+        return 0;
+    return Math.round((part / whole) * 100);
+}
+
+function percentText(part, whole) {
+    return `${percentNumber(part, whole)}%`;
+}
+
+function ratioText(part, whole) {
+    if (!Number.isFinite(part) || !Number.isFinite(whole) || whole <= 0)
+        return '0.0%';
+    return `${(Math.round((part / whole) * 1000) / 10).toFixed(1)}%`;
+}
+
+function durationText(ms) {
+    const value = Number(ms);
+    if (!Number.isFinite(value) || value < 500)
+        return '0 seconds';
+    return elapsedLabel(value);
+}
+
+function sentView(message) {
+    if (!Number.isFinite(message?.sentAt))
+        return null;
+    const when = new Date(message.sentAt);
+    const clock = when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+    const day = when.toLocaleDateString();
+    const today = new Date().toLocaleDateString();
+    const yesterday = new Date(Date.now() - 86400000).toLocaleDateString();
+    const short = day === today ? `Today ${clock}` : day === yesterday ? `Yesterday ${clock}` : `${day} ${clock}`;
+    return { short, full: `${day} ${clock}` };
+}
+
+function cacheAccount(message) {
+    const input = Number(message?.inputTokens);
+    const cached = Number(message?.cachedTokens);
+    if (!Number.isFinite(input) || !Number.isFinite(cached))
+        return null;
+    return { input, cached };
+}
+
+function chatTotals() {
+    let input = 0;
+    let output = 0;
+    let cached = 0;
+    let thinking = 0;
+    let any = false;
+    let hasCache = false;
+    for (const message of messages) {
+        if (message.role === 'user' && Number.isFinite(message.inputTokens)) {
+            input += message.inputTokens;
+            any = true;
+            const account = cacheAccount(message);
+            if (account) {
+                hasCache = true;
+                cached += account.cached;
+            }
+        } else if (message.role === 'assistant') {
+            if (Number.isFinite(message.outputTokens)) {
+                output += message.outputTokens;
+                any = true;
+            }
+            if (Number.isFinite(message.elapsedMs))
+                thinking += message.elapsedMs;
+        }
+    }
+    return { input, output, cached, thinking, any, hasCache };
+}
+
+function byteLabel(count) {
+    const n = Math.max(0, Math.round(Number(count) || 0));
+    return `${n.toLocaleString('en-US')} bytes`;
+}
+
+function utf8Bytes(text) {
+    return new TextEncoder().encode(String(text ?? '')).length;
+}
+
+function pngBytes(data) {
+    if (!data)
+        return 0;
+    const pad = data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0;
+    return Math.max(0, Math.floor(data.length * 3 / 4) - pad);
+}
+
+function terminalDetail() {
+    const text = terminal?.text?.trim() || '';
+    if (!text)
+        return '';
+    const head = ['Focused terminal:', terminal.title, terminal.directory, terminal.container].filter(Boolean).join(' ');
+    return `${head}\n\n${terminal.text.slice(-12000)}`;
+}
+
+function setSection(name, text, checked) {
+    const box = $(`ctx-${name}`);
+    if (box && name !== 'policy')
+        box.checked = checked;
+    const body = $(`ctx-${name}-body`);
+    if (body.textContent !== text)
+        body.textContent = text;
+    const empty = text === 'Host facts are still loading.' || text === 'Package names are still loading.' || text === 'Graphics facts are still loading.' || text === 'No terminal text yet.';
+    $(`ctx-${name}-bytes`).textContent = byteLabel(utf8Bytes(empty ? '' : text));
+}
+
+function mark(node, on) {
+    node.classList.toggle('on', on);
+}
+
+function paintHeader() {
+    $('app-name').textContent = working.title || working.name || 'No app';
+    const source = terminal?.source === 'native' ? 'Native' : terminalOn() ? 'tmux' : working.appId ? 'Basic' : '';
+    const method = $('method');
+    method.textContent = source;
+    method.className = source === 'Native' ? 'integration-native' : source === 'tmux' ? 'integration-tmux' : 'integration-basic';
+    const stamp = shotAt.get(working.appId) || 0;
+    $('age').textContent = stamp ? ageLabel((Date.now() * 1000 - stamp) / 1e6) : '';
+    $('mode').textContent = mode === 'guided' ? 'G' : 'S';
+    $('mode').title = mode === 'guided' ? 'Guided' : 'Standard';
+    const totals = chatTotals();
+    $('usage').hidden = !totals.any;
+    if (totals.any) {
+        $('usage-main').textContent = `${tokenCountText(totals.input)} in · ${tokenCountText(totals.output)} out`;
+        $('usage-ratio').hidden = !totals.hasCache;
+        $('usage-ratio').textContent = totals.hasCache ? `${percentText(totals.cached, totals.input)} cached` : '';
+    }
+    const termOn = decision(allow, 'terminal', working.appId || 'none') === 'allow';
+    const shotOn = decision(allow, 'screenshot', shotId() || 'none') === 'allow';
+    const text = terminal?.text?.trim() || '';
+    $('term-card').hidden = !text;
+    $('term-preview').textContent = text.split('\n').slice(-8).join('\n');
+    $('term-card').classList.toggle('on', termOn);
+    mark($('term-mark'), termOn);
+    const image = shots.get(shotId());
+    $('shot-card').hidden = !image?.pngBase64;
+    if (image?.pngBase64)
+        $('shot-preview').src = `data:image/png;base64,${image.pngBase64}`;
+    $('shot-card').classList.toggle('on', shotOn);
+    mark($('shot-mark'), shotOn);
+    const open = !$('detail-list').hidden;
+    $('cards').hidden = open;
+    const data = terminalDetail();
+    setSection('policy', POLICY, true);
+    setSection('host', facts.host || 'Host facts are still loading.', decision(allow, 'host') === 'allow');
+    setSection('packages', facts.packages || 'Package names are still loading.', decision(allow, 'packages') === 'allow');
+    setSection('graphics', facts.graphics || 'Graphics facts are still loading.', decision(allow, 'graphics') === 'allow');
+    $('ctx-actions').disabled = terminal?.kind !== 'terminal';
+    setSection('actions', TERMINAL_ACTION_TEXT, decision(allow, 'terminalInstructions') === 'allow');
+    setSection('data', data || 'No terminal text yet.', termOn);
+    $('ctx-shot-row').hidden = !image?.pngBase64;
+    if (image?.pngBase64) {
+        $('ctx-shot').checked = shotOn;
+        $('ctx-shot-bytes').textContent = byteLabel(pngBytes(image.pngBase64));
+        const shot = $('ctx-shot-body');
+        if (shot.dataset.len !== String(image.pngBase64.length)) {
+            shot.dataset.len = String(image.pngBase64.length);
+            shot.src = `data:image/png;base64,${image.pngBase64}`;
+        }
+    }
+    $('workspace').hidden = !signedIn;
+    $('gate').hidden = signedIn;
+    for (const id of ['dock-left', 'dock-off', 'dock-right'])
+        $(id).classList.toggle('on', id === `dock-${dockMode === 'off' ? 'off' : dockMode}`);
+    syncRunButtons();
+    syncResize();
+}
+
+function syncResize() {
+    const grip = $('resize');
+    const docked = dockMode === 'left' || dockMode === 'right';
+    grip.hidden = !docked;
+    grip.classList.toggle('left', dockMode === 'left');
+    grip.classList.toggle('right', dockMode === 'right');
+}
+
+function syncRunButtons() {
+    const on = terminalOn();
+    for (const button of document.querySelectorAll('.play, .run-all'))
+        button.disabled = !on;
+}
+
+function nearBottom() {
+    return history.scrollHeight - history.scrollTop - history.clientHeight <= 12;
+}
+
+function stopStreamPaint() {
+    if (!streamFrame)
+        return;
+    cancelAnimationFrame(streamFrame);
+    streamFrame = 0;
+}
+
+function queueStreamPaint() {
+    if (streamFrame)
+        return;
+    streamFrame = requestAnimationFrame(() => {
+        streamFrame = 0;
+        paintStream();
+    });
+}
+
+function paintStream() {
+    const message = messages[messages.length - 1];
+    const last = history.lastElementChild;
+    if (!message || message.role !== 'assistant' || !last) {
+        render();
+        return;
+    }
+    painting = true;
+    last.replaceWith(renderMessage(message));
+    if (followBottom)
+        history.scrollTop = history.scrollHeight;
+    painting = false;
+}
+
+function stickToBottom() {
+    followBottom = true;
+    placing = true;
+    if (placeFrame)
+        cancelAnimationFrame(placeFrame);
+    let last = -1;
+    let stable = 0;
+    let ticks = 0;
+    const step = () => {
+        if (!followBottom) {
+            placing = false;
+            placeFrame = 0;
+            return;
+        }
+        const end = Math.max(0, history.scrollHeight - history.clientHeight);
+        history.scrollTop = end;
+        ticks += 1;
+        if (Math.abs(end - last) < 1)
+            stable += 1;
+        else
+            stable = 0;
+        last = end;
+        if ((stable >= 6 && ticks >= 8) || ticks >= 40) {
+            placing = false;
+            placeFrame = 0;
+            return;
+        }
+        placeFrame = requestAnimationFrame(step);
+    };
+    placeFrame = requestAnimationFrame(step);
+}
+
+function render() {
+    stopStreamPaint();
+    painting = true;
+    history.replaceChildren();
+    for (const message of messages)
+        history.append(renderMessage(message));
+    if (followBottom)
+        history.scrollTop = history.scrollHeight;
+    painting = false;
+    paintHeader();
+}
+
+function copyIcon() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M0 3c0-1.645 1.355-3 3-3h5c1.645 0 3 1.355 3 3 0 .55-.45 1-1 1s-1-.45-1-1c0-.57-.43-1-1-1H3c-.57 0-1 .43-1 1v5c0 .57.43 1 1 1 .55 0 1 .45 1 1s-.45 1-1 1c-1.645 0-3-1.355-3-3zm5 5c0-1.645 1.355-3 3-3h5c1.645 0 3 1.355 3 3v5c0 1.645-1.355 3-3 3H8c-1.645 0-3-1.355-3-3zm2 0v5c0 .57.43 1 1 1h5c.57 0 1-.43 1-1V8c0-.57-.43-1-1-1H8c-.57 0-1 .43-1 1');
+    svg.append(path);
+    return svg;
+}
+
+function playIcon() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M5 3.5v9l7-4.5z');
+    svg.append(path);
+    return svg;
+}
+
+async function copyImage(url) {
+    try {
+        const response = await fetch(url);
+        const blob = await response.blob();
+        await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+    } catch (error) {
+        showError(error);
+    }
+}
+
+async function copyText(text) {
+    try {
+        await navigator.clipboard.writeText(text);
+    } catch (error) {
+        showError(error);
+    }
+}
+
+function promptCopyText(message) {
+    const when = sentView(message);
+    const account = cacheAccount(message);
+    const lines = [];
+    if (when)
+        lines.push(when.full);
+    if (account) {
+        lines.push(`In ${detailCount(account.input)}`);
+        lines.push(`Cached ${detailCount(account.cached)}`);
+        lines.push(`Uncached ${detailCount(Math.max(0, account.input - account.cached))}`);
+        lines.push(`Cache Ratio ${ratioText(account.cached, account.input)}`);
+    }
+    lines.push(message.text ?? '');
+    return lines.join('\n');
+}
+
+function renderMessage(message) {
+    const block = document.createElement('article');
+    block.className = message.role === 'user' ? 'user-message' : 'assistant-message';
+    if (message.role === 'user') {
+        const head = document.createElement('div');
+        head.className = 'prompt-head';
+        const when = sentView(message);
+        if (when) {
+            const date = document.createElement('span');
+            date.className = 'when';
+            date.textContent = when.short;
+            date.title = when.full;
+            head.append(date);
+        }
+        const account = cacheAccount(message);
+        if (account) {
+            const chip = document.createElement('button');
+            chip.type = 'button';
+            chip.className = `cache-chip${percentNumber(account.cached, account.input) >= 80 ? ' good' : ''}`;
+            chip.textContent = `${percentText(account.cached, account.input)} cached`;
+            chip.addEventListener('click', event => {
+                event.stopPropagation();
+                togglePromptStats(message, event.currentTarget.closest('article'));
+            });
+            head.append(chip);
+        }
+        const copy = document.createElement('button');
+        copy.type = 'button';
+        copy.className = 'copy';
+        copy.title = 'Copy';
+        copy.append(copyIcon());
+        copy.addEventListener('click', () => copyText(promptCopyText(message)));
+        head.append(copy);
+        block.append(head);
+        if (statsFor === message)
+            block.append(promptStatsPanel(message));
+        const body = document.createElement('div');
+        body.className = 'prompt-body';
+        body.textContent = message.summary || message.text;
+        block.append(body);
+        return block;
+    }
+    const head = document.createElement('div');
+    head.className = 'ai-head';
+    const label = document.createElement('strong');
+    label.textContent = 'AI';
+    head.append(label);
+    if (Number.isFinite(message.elapsedMs)) {
+        const time = document.createElement('span');
+        time.textContent = elapsedLabel(message.elapsedMs);
+        head.append(time);
+    }
+    if (Number.isFinite(message.outputTokens)) {
+        const out = document.createElement('span');
+        out.textContent = `Out ${detailCount(message.outputTokens)}`;
+        head.append(out);
+    }
+    block.append(head);
+    if (!message.text) {
+        const wait = document.createElement('div');
+        wait.className = 'md';
+        wait.textContent = '…';
+        block.append(wait);
+        return block;
+    }
+    for (const part of markdownBlocks(message.text)) {
+        if (part.type === 'code') {
+            block.append(codeCard(part));
+            continue;
+        }
+        const line = document.createElement('div');
+        line.className = 'md';
+        line.textContent = part.text || (part.type === 'rule' ? '—' : '');
+        block.append(line);
+    }
+    return block;
+}
+
+function codeCard(part) {
+    const wrap = document.createElement('div');
+    const commands = isTerminalAction(part.lang) || isShellLang(part.lang);
+    const head = document.createElement('div');
+    head.className = 'code-head';
+    const label = document.createElement('strong');
+    label.textContent = commands ? 'Command' : 'Code';
+    head.append(label);
+    const copy = document.createElement('button');
+    copy.type = 'button';
+    copy.className = 'copy';
+    copy.title = 'Copy';
+    copy.append(copyIcon());
+    copy.addEventListener('click', () => copyText(part.text));
+    head.append(copy);
+    wrap.append(head);
+    if (!commands) {
+        const pre = document.createElement('pre');
+        pre.className = 'md-code';
+        pre.textContent = part.text;
+        wrap.append(pre);
+        return wrap;
+    }
+    const units = commandUnits(part.text);
+    for (const unit of units) {
+        const shell = document.createElement('div');
+        shell.className = 'command-shell';
+        const body = document.createElement('pre');
+        body.textContent = commandBody(unit);
+        const play = document.createElement('button');
+        play.type = 'button';
+        play.className = 'play';
+        play.title = 'Run';
+        play.dataset.unit = unit;
+        play.append(playIcon());
+        play.addEventListener('click', () => runCommand(unit, mode === 'guided'));
+        shell.append(body, play);
+        wrap.append(shell);
+    }
+    if (units.length > 1 && terminalOn()) {
+        const all = document.createElement('button');
+        all.type = 'button';
+        all.className = 'run-all';
+        all.textContent = 'Run All';
+        all.addEventListener('click', () => runCommand(part.text, mode === 'guided'));
+        wrap.append(all);
+    }
+    return wrap;
+}
+
+function bar(part, whole) {
+    const track = document.createElement('div');
+    track.className = 'bar';
+    const fill = document.createElement('i');
+    fill.style.width = `${percentNumber(part, whole)}%`;
+    track.append(fill);
+    return track;
+}
+
+function statRow(name, value) {
+    const row = document.createElement('div');
+    row.className = 'stat';
+    const left = document.createElement('span');
+    left.textContent = name;
+    const right = document.createElement('span');
+    right.textContent = value;
+    row.append(left, right);
+    return row;
+}
+
+let statsFor = null;
+
+function promptStatsPanel(message) {
+    const account = cacheAccount(message);
+    const when = sentView(message);
+    const reply = messages[messages.indexOf(message) + 1];
+    const output = reply?.role === 'assistant' ? reply.outputTokens : 0;
+    const box = document.createElement('div');
+    box.className = 'prompt-stats';
+    const date = document.createElement('div');
+    date.className = 'when';
+    date.textContent = when ? when.short : '';
+    date.title = when ? when.full : '';
+    const title = document.createElement('h3');
+    title.textContent = `${ratioText(account.cached, account.input)} input cached`;
+    box.append(date, title, bar(account.cached, account.input));
+    box.append(statRow('Input', detailCount(account.input)));
+    box.append(statRow('Cached', detailCount(account.cached)));
+    box.append(statRow('Uncached', detailCount(Math.max(0, account.input - account.cached))));
+    box.append(statRow('Output', detailCount(output || 0)));
+    box.append(statRow('Thinking', durationText(reply?.elapsedMs)));
+    return box;
+}
+
+function closePromptStats() {
+    statsFor = null;
+    for (const node of document.querySelectorAll('.prompt-stats'))
+        node.remove();
+}
+
+function togglePromptStats(message, article) {
+    const same = statsFor === message;
+    closePromptStats();
+    if (same || !article)
+        return;
+    statsFor = message;
+    article.querySelector('.prompt-head').after(promptStatsPanel(message));
+}
+
+function fillSession() {
+    const totals = chatTotals();
+    const box = $('session');
+    box.replaceChildren();
+    const title = document.createElement('h3');
+    title.textContent = 'Session';
+    const ratio = document.createElement('div');
+    ratio.textContent = `${ratioText(totals.cached, totals.input)} input cached`;
+    box.append(title, ratio, bar(totals.cached, totals.input));
+    box.append(statRow('Input', detailCount(totals.input)));
+    box.append(statRow('Cached', detailCount(totals.cached)));
+    box.append(statRow('Uncached', detailCount(Math.max(0, totals.input - totals.cached))));
+    box.append(statRow('Output', detailCount(totals.output)));
+    box.append(statRow('Cache ratio', ratioText(totals.cached, totals.input)));
+    box.append(statRow('Thinking', durationText(totals.thinking)));
+    for (const message of messages) {
+        if (message.role !== 'user')
+            continue;
+        const account = cacheAccount(message);
+        if (!account)
+            continue;
+        const row = document.createElement('div');
+        row.className = 'session-row';
+        const when = document.createElement('span');
+        when.textContent = sentView(message)?.short || '';
+        const pct = document.createElement('span');
+        pct.textContent = percentText(account.cached, account.input);
+        row.append(when, bar(account.cached, account.input), pct);
+        box.append(row);
+    }
+    box.hidden = false;
+}
+
+async function runCommand(text, guided) {
+    showError('');
+    if (!guided) {
+        try {
+            await host.insert(working.appId, terminal?.paneId || '', withEnter(text));
+            await host.focusApp(working.appId);
+        } catch (error) {
+            showError(error);
+        }
+        return;
+    }
+    const body = commandBody(text);
+    const end = await host.shellEnd(working.pid);
+    if (!end?.pid)
+        return showError(new Error('Cannot write to the terminal.'));
+    const shell = end.shell === 'fish' ? 'fish' : 'bash';
+    for (const current of runs.values()) {
+        if (current.state === 'running' && current.pid === end.pid)
+            return showError(new Error('A command is still running in this terminal.'));
+    }
+    const id = makeRunId();
+    const name = groupName(text) || 'Command';
+    const run = {
+        id, name, shell, body, text,
+        pid: end.pid, tty: end.tty, paneId: end.paneId || terminal?.paneId || '',
+        expect: groupExpect(text), state: 'running', phase: 'hook', startedAt: Date.now(),
+        code: null, output: '', sent: false,
+    };
+    runs.set(id, run);
+    try {
+        await host.ensureHelper(shell, shell === 'fish' ? FISH_HELPER : BASH_HELPER);
+        if (await host.helperFresh(end.pid, shell))
+            await armRun(run);
+        else
+            await host.insert(working.appId, run.paneId, withEnter(hookLine(shell)));
+        await host.focusApp(working.appId);
+    } catch (error) {
+        run.state = 'lost';
+        showError(error);
+    }
+}
+
+async function armRun(run) {
+    await host.writePending(run.pid, run.id, promptCount(run.body));
+    const wrote = await host.writeTty(run.tty, consoleStart(run.id, run.name));
+    if (!wrote)
+        throw new Error('Cannot write to the terminal.');
+    await host.killWinch(run.pid);
+    run.phase = 'arming';
+}
+
+let checking = false;
+
+async function checkRuns() {
+    if (checking)
+        return;
+    checking = true;
+    let report = false;
+    try {
+        for (const run of runs.values()) {
+            if (run.state !== 'running')
+                continue;
+            if (run.phase === 'arming') {
+                await host.insert(working.appId, run.paneId, withEnter(run.body));
+                run.phase = 'wait';
+                continue;
+            }
+            if (run.phase === 'hook') {
+                if (await host.helperFresh(run.pid, run.shell))
+                    await armRun(run);
+                else if (Date.now() - run.startedAt > 4000) {
+                    run.state = 'lost';
+                    showError(new Error('The terminal did not accept the guided hook.'));
+                }
+                continue;
+            }
+            const statusFile = await host.readStatus(run.pid);
+            let parsed = null;
+            if (statusFile && statusFile.id === run.id) {
+                run.code = statusFile.code;
+                await host.clearStatus(run.pid);
+                const seconds = Math.max(0, Math.round((Date.now() - run.startedAt) / 1000));
+                const line = consoleDone(run.id, run.code, seconds);
+                await host.writeTty(run.tty, line);
+                parsed = parseRun(`${await paneText(run)}\n${line}`, run.id);
+                await host.insert(working.appId, run.paneId, '\n');
+            } else {
+                parsed = parseRun(await paneText(run), run.id);
+                if (parsed.state !== 'done')
+                    continue;
+                run.code = parsed.code;
+            }
+            run.state = 'done';
+            run.seconds = parsed.seconds;
+            run.output = commandOutput('', parsed.output, run.body);
+            run.matched = expectOk(run.output, run.expect);
+            paintRun(run);
+            const failed = run.code !== 0 || run.matched === false;
+            const busy = [...runs.values()].some(item => item.state === 'running');
+            if (mode === 'guided' && (!busy || failed))
+                report = true;
+        }
+    } finally {
+        checking = false;
+    }
+    if (report)
+        await sendResults([...runs.values()]);
+}
+
+function paintRun(run) {
+    const buttons = [...document.querySelectorAll('.play')];
+    for (const button of buttons) {
+        if (button.dataset.unit !== run.body && button.dataset.unit !== (run.name || run.body))
+            continue;
+        const ok = run.code === 0 && run.matched !== false;
+        button.classList.toggle('done-ok', run.state === 'done' && ok);
+        button.classList.toggle('done-bad', run.state === 'done' && !ok);
+        button.title = `${ok ? 'Success' : 'Failure'} · exit ${run.code}`;
+    }
+}
+
+async function paneText(run) {
+    if (!run.paneId)
+        return terminal?.text || '';
+    try {
+        return await host.capturePane(run.paneId, 2000);
+    } catch {
+        return '';
+    }
+}
+
+async function refreshContext() {
+    if (!working.appId) {
+        paintHeader();
+        return;
+    }
+    try {
+        terminal = await host.terminal(working.appId, working.pid || 0, 200);
+    } catch {
+        terminal = null;
+    }
+    const shot = await host.capture(working.appId, false).catch(() => null);
+    if (shot?.pngBase64) {
+        shots.set(working.appId, shot);
+        shotAt.set(working.appId, shot.timestampUs);
+    }
+    paintHeader();
+}
+
+async function onFocusChange(event) {
+    const previous = working.appId;
+    if (event.appId === ASSISTANT_ID) {
+        if (event.previousAppId)
+            working = { ...working, appId: event.previousAppId, title: working.title };
+    } else {
+        working = {
+            appId: event.appId,
+            name: event.appId,
+            title: event.title,
+            pid: working.pid,
+        };
+    }
+    const rows = await host.windows().catch(() => []);
+    const row = rows.find(item => item.appId === (event.appId === ASSISTANT_ID ? event.previousAppId : event.appId));
+    if (row)
+        working = { appId: row.appId, name: row.name, title: row.title, pid: row.pid };
+    if (previous !== working.appId || event.title)
+        await refreshContext();
+}
+
+async function saveChats() {
+    const row = {
+        id: chatId,
+        title: chatTitle(messages.find(item => item.role === 'user')?.text || 'New chat'),
+        createdAt: Date.now(),
+        turns: [],
+        messages,
+        cacheKey,
+    };
+    chats = upsertChat(chats, { ...row, turns: [] });
+    const stored = normalizeIndex(chats);
+    stored.chats = stored.chats.map(item => item.id === chatId ? { ...item, messages, cacheKey } : item);
+    await host.writeData('chats.json', JSON.stringify(stored));
+}
+
+function fillChats() {
+    const select = $('chat');
+    const current = select.value;
+    select.replaceChildren();
+    const fresh = document.createElement('option');
+    fresh.value = '';
+    fresh.textContent = 'New Chat';
+    select.append(fresh);
+    for (const chat of chats.chats) {
+        const option = document.createElement('option');
+        option.value = chat.id;
+        option.textContent = chat.title || 'Chat';
+        select.append(option);
+    }
+    const known = [...select.options].some(option => option.value === chatId);
+    select.value = known ? chatId : '';
+    if (select.value === current && document.activeElement === select)
+        return;
+}
+
+function openChat(id) {
+    const found = chats.chats.find(chat => chat.id === id);
+    chatId = id || newId();
+    messages = found?.messages ? found.messages.map(item => ({ ...item })) : [];
+    cacheKey = found?.cacheKey || newId();
+    render();
+    stickToBottom();
+    fillChats();
+}
+
+function newId() {
+    return Math.random().toString(16).slice(2, 10);
+}
+
+async function sendMessage(text, extra = {}) {
+    const body = String(text || '').trim();
+    if (!body || sending)
+        return;
+    if (!model)
+        return showError(new Error('Sign in with ChatGPT first.'));
+    sending = true;
+    followBottom = true;
+    $('send').disabled = true;
+    showError('');
+    if (!extra.keep)
+        $('prompt').value = '';
+    const sentAt = Date.now();
+    const user = { role: 'user', text: body, sentAt, summary: extra.summary || '', kind: extra.kind || '' };
+    messages.push(user);
+    messages.push({ role: 'assistant', text: '' });
+    render();
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    const sendTerm = terminalOn() && decision(allow, 'terminal', working.appId) === 'allow' && extra.kind !== 'results';
+    const image = shots.get(shotId());
+    const sendShot = Boolean(image?.pngBase64) && decision(allow, 'screenshot', shotId()) === 'allow';
+    let prompt = body;
+    if (decision(allow, 'packages') === 'allow' && facts.packages)
+        prompt += `\n\nUser-installed packages:\n${facts.packages}`;
+    if (sendTerm)
+        prompt += `\n\nFocused terminal: ${[terminal.title, terminal.directory].filter(Boolean).join(' ')}\n\n\`\`\`\n${terminal.text.slice(-12000)}\n\`\`\``;
+    if (sendShot)
+        prompt += `\n\nScreenshot of ${image.title} at ${image.timestampUs}.`;
+    prompt += `\n\napplication: ${terminalOn() ? 'terminal' : (working.title || 'none')}\nterminal_actions_available: ${terminalOn() ? 'true' : 'false'}`;
+    if (terminalOn())
+        prompt += `\n${RUN_RULE}`;
+    const parts = [{ type: 'input_text', text: prompt }];
+    if (sendShot)
+        parts.push({ type: 'input_image', image_url: `data:image/png;base64,${image.pngBase64}` });
+    const input = [{ role: 'developer', content: developerText() }];
+    for (const message of messages.slice(0, -2))
+        input.push({ role: message.role, content: message.sentText || message.text });
+    input.push({ role: 'user', content: parts });
+    user.sentText = prompt;
+    let unlisten = () => {};
+    try {
+        unlisten = await onDelta(partial => {
+            messages[messages.length - 1].text = partial;
+            queueStreamPaint();
+        });
+        const result = await host.reply(model, input, cacheKey);
+        messages[messages.length - 1].text = result.text;
+        messages[messages.length - 1].elapsedMs = Date.now() - sentAt;
+        messages[messages.length - 1].outputTokens = result.output;
+        user.inputTokens = result.input;
+        user.cachedTokens = result.cached;
+        await saveChats();
+        render();
+        return true;
+    } catch (error) {
+        messages.pop();
+        messages.pop();
+        render();
+        if (!extra.keep)
+            $('prompt').value = body;
+        showError(error);
+        return false;
+    } finally {
+        unlisten();
+        stopStreamPaint();
+        sending = false;
+        $('send').disabled = false;
+    }
+}
+
+async function sendResults(list) {
+    if (sending || mode !== 'guided')
+        return;
+    const fresh = list.filter(run => run.state === 'done' && !run.sent);
+    if (!fresh.length)
+        return;
+    for (const run of fresh)
+        run.sent = true;
+    const include = decision(allow, 'terminal', working.appId) === 'allow';
+    const ok = await sendMessage(resultsText(fresh, include), { summary: resultsHeader(fresh), kind: 'results', keep: true });
+    if (!ok) {
+        for (const run of fresh)
+            run.sent = false;
+    }
+}
+
+async function storeAllow(kind, id, checked) {
+    decide(allow, kind, id, checked ? 'allow' : 'deny');
+    await host.writeData('context-allow.json', JSON.stringify(allow));
+    paintHeader();
+}
+
+async function saveLayout(extra) {
+    const layout = await loadJson('layout.json', {});
+    Object.assign(layout, extra);
+    await host.writeData('layout.json', JSON.stringify(layout));
+}
+
+function applyScheme(next) {
+    scheme = next === 'light' || next === 'dark' ? next : 'default';
+    if (scheme === 'default')
+        delete document.documentElement.dataset.scheme;
+    else
+        document.documentElement.dataset.scheme = scheme;
+    for (const button of document.querySelectorAll('.style-circle'))
+        button.classList.toggle('on', button.dataset.scheme === scheme);
+}
+
+function showAccount() {
+    $('account-button').hidden = !signedIn;
+    $('sign-in').hidden = signedIn;
+    $('account-button').textContent = profile.name || 'Signed in';
+    $('account-name').textContent = profile.name || 'Signed in';
+    $('account-email').textContent = profile.email || '';
+}
+
+async function applyDock(next) {
+    const above = $('above').checked;
+    try {
+        await host.setPlacement(next, above);
+        dockMode = next;
+    } catch (error) {
+        showError(error);
+    }
+    paintHeader();
+}
+
+async function boot() {
+    allow = allowFrom(await loadJson('context-allow.json', null));
+    const layout = await loadJson('layout.json', {});
+    mode = layout.mode === 'guided' ? 'guided' : 'standard';
+    submitCtrl = Boolean(layout.submitCtrl);
+    $('submit-ctrl').checked = submitCtrl;
+    applyScheme(layout.scheme || 'default');
+    chats = normalizeIndex(await loadJson('chats.json', null));
+    const raw = await loadJson('chats.json', { chats: [] });
+    if (Array.isArray(raw.chats)) {
+        chats.chats = raw.chats.map(chat => ({
+            ...normalizeIndex({ chats: [chat] }).chats[0],
+            messages: chat.messages || [],
+            cacheKey: chat.cacheKey || '',
+        })).filter(chat => chat?.id);
+    }
+    openChat(chats.openId || chats.chats[0]?.id || '');
+    profile = await host.profile();
+    signedIn = Boolean(profile.signedIn);
+    showAccount();
+    if (signedIn) {
+        const models = await host.models().catch(error => {
+            showError(error);
+            return [];
+        });
+        const select = $('model');
+        for (const row of models) {
+            const option = document.createElement('option');
+            option.value = row.slug;
+            option.textContent = row.displayName || row.slug;
+            select.append(option);
+        }
+        model = select.value;
+    }
+    facts = await host.facts().catch(() => facts);
+    const placement = await host.placement().catch(() => ({ mode: 'left', above: true }));
+    dockMode = placement.mode || 'left';
+    $('above').checked = placement.above !== false;
+    const rows = await host.windows().catch(() => []);
+    const focused = rows.find(row => row.focused && row.appId !== ASSISTANT_ID) || rows.find(row => row.appId !== ASSISTANT_ID);
+    if (focused)
+        working = { appId: focused.appId, name: focused.name, title: focused.title, pid: focused.pid };
+    await refreshContext();
+    stickToBottom();
+    setInterval(() => { paintHeader(); checkRuns().catch(showError); }, 400);
+}
+
+$('composer').addEventListener('submit', event => {
+    event.preventDefault();
+    sendMessage($('prompt').value);
+});
+$('prompt').addEventListener('keydown', event => {
+    if (event.key !== 'Enter' && event.code !== 'NumpadEnter')
+        return;
+    const sendNow = submitCtrl ? event.ctrlKey && !event.shiftKey : !event.shiftKey;
+    if (!sendNow)
+        return;
+    event.preventDefault();
+    sendMessage($('prompt').value);
+});
+$('mode').addEventListener('click', event => {
+    event.stopPropagation();
+    $('mode-menu').hidden = !$('mode-menu').hidden;
+});
+$('mode-menu').addEventListener('click', async event => {
+    const next = event.target.closest('button')?.dataset?.mode;
+    if (next !== 'standard' && next !== 'guided')
+        return;
+    event.stopPropagation();
+    $('mode-menu').hidden = true;
+    if (next === mode)
+        return;
+    mode = next;
+    await saveLayout({ mode });
+    paintHeader();
+});
+$('chat').addEventListener('change', () => {
+    if (!$('chat').value) {
+        openChat('');
+        return;
+    }
+    openChat($('chat').value);
+});
+$('model').addEventListener('change', () => { model = $('model').value; });
+async function signIn() {
+    setStatus('Waiting for Login to ChatGPT in your browser');
+    $('menu').hidden = true;
+    try {
+        await host.signIn();
+    } catch (error) {
+        showError(error);
+    }
+}
+$('sign-in').addEventListener('click', signIn);
+$('gate-sign').addEventListener('click', signIn);
+$('account-button').addEventListener('click', event => {
+    event.stopPropagation();
+    $('account-card').hidden = !$('account-card').hidden;
+});
+$('sign-out').addEventListener('click', async () => {
+    await host.signOut();
+    location.reload();
+});
+$('menu-button').addEventListener('click', event => {
+    event.stopPropagation();
+    $('menu').hidden = !$('menu').hidden;
+    if ($('menu').hidden)
+        $('account-card').hidden = true;
+});
+$('close-window').addEventListener('click', () => getCurrentWindow().close());
+for (const button of document.querySelectorAll('.style-circle')) {
+    button.addEventListener('click', async () => {
+        applyScheme(button.dataset.scheme);
+        await saveLayout({ scheme });
+    });
+}
+$('dock-left').addEventListener('click', () => applyDock('left'));
+$('dock-right').addEventListener('click', () => applyDock('right'));
+$('dock-off').addEventListener('click', () => applyDock('off'));
+$('above').addEventListener('change', () => applyDock(dockMode));
+$('submit-ctrl').addEventListener('change', () => {
+    submitCtrl = $('submit-ctrl').checked;
+    saveLayout({ submitCtrl }).catch(showError);
+});
+$('chart').addEventListener('click', () => {
+    if (!$('session').hidden && $('session').querySelector('h3')?.textContent === 'Session') {
+        $('session').hidden = true;
+        return;
+    }
+    fillSession();
+});
+$('term-card').addEventListener('click', () => {
+    const on = decision(allow, 'terminal', working.appId || 'none') !== 'allow';
+    storeAllow('terminal', working.appId || 'none', on).catch(showError);
+});
+$('shot-card').addEventListener('click', () => {
+    const on = decision(allow, 'screenshot', shotId() || 'none') !== 'allow';
+    storeAllow('screenshot', shotId() || 'none', on).catch(showError);
+});
+function setDetails(open) {
+    $('detail-list').hidden = !open;
+    $('gear').classList.toggle('on', open);
+    $('gear').title = open ? 'Close the context details' : 'Show the context sent to ChatGPT';
+    paintHeader();
+}
+$('gear').addEventListener('click', () => setDetails($('detail-list').hidden));
+history.addEventListener('scroll', () => {
+    if (!painting && !placing)
+        followBottom = nearBottom();
+});
+document.addEventListener('keydown', event => {
+    if (event.key !== 'Escape')
+        return;
+    if (!$('detail-list').hidden)
+        setDetails(false);
+    closePromptStats();
+});
+for (const button of document.querySelectorAll('#detail-list .copy'))
+    button.append(copyIcon());
+$('detail-list').addEventListener('click', event => {
+    const button = event.target.closest('.copy');
+    if (!button)
+        return;
+    event.preventDefault();
+    event.stopPropagation();
+    const row = button.closest('.ctx-row');
+    const image = row.querySelector('img');
+    if (image?.src) {
+        copyImage(image.src);
+        return;
+    }
+    copyText(row.querySelector('.ctx-body')?.textContent || '');
+});
+$('ctx-host').addEventListener('change', () => storeAllow('host', null, $('ctx-host').checked).catch(showError));
+$('ctx-packages').addEventListener('change', () => storeAllow('packages', null, $('ctx-packages').checked).catch(showError));
+$('ctx-graphics').addEventListener('change', () => storeAllow('graphics', null, $('ctx-graphics').checked).catch(showError));
+$('ctx-actions').addEventListener('change', () => storeAllow('terminalInstructions', null, $('ctx-actions').checked).catch(showError));
+$('ctx-data').addEventListener('change', () => storeAllow('terminal', working.appId || 'none', $('ctx-data').checked).catch(showError));
+$('ctx-shot').addEventListener('change', () => storeAllow('screenshot', shotId() || 'none', $('ctx-shot').checked).catch(showError));
+document.addEventListener('pointerdown', () => {
+    getCurrentWindow().setFocus().catch(() => {});
+});
+document.addEventListener('click', event => {
+    if (!$('mode').contains(event.target))
+        $('mode-menu').hidden = true;
+    if (!$('menu').contains(event.target) && event.target !== $('menu-button'))
+        $('menu').hidden = true;
+    if (!event.target.closest('.prompt-stats') && !event.target.closest('.cache-chip'))
+        closePromptStats();
+});
+onFocus(event => onFocusChange(event).catch(showError));
+onSignedIn(() => location.reload());
+onSignInFailed(message => showError(new Error(String(message || 'ChatGPT login failed.'))));
+boot().catch(showError);

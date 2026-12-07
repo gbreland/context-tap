@@ -1,0 +1,25 @@
+{
+  "bundle": {
+    "targets": ["deb", "rpm"],
+    "linux": {
+      "deb": {
+        "depends": ["tmux"],
+        "files": {
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/extension.js": "../shell/extension.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/metadata.json": "../shell/metadata.json",
+          "/usr/share/dbus-1/services/org.contexttap.ContextTap.service": "linux/org.contexttap.ContextTap.service",
+          "/etc/xdg/autostart/org.contexttap.ContextTap.desktop": "linux/autostart.desktop"
+        }
+      },
+      "rpm": {
+        "depends": ["tmux"],
+        "files": {
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/extension.js": "../shell/extension.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/metadata.json": "../shell/metadata.json",
+          "/usr/share/dbus-1/services/org.contexttap.ContextTap.service": "linux/org.contexttap.ContextTap.service",
+          "/etc/xdg/autostart/org.contexttap.ContextTap.desktop": "linux/autostart.desktop"
+        }
+      }
+    }
+  }
+}

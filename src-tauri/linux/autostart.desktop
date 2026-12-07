@@ -1,0 +1,8 @@
+[Desktop Entry]
+Name=Context Tap
+Comment=Desktop assistant for the foreground application
+Exec=/usr/bin/context-tap
+Terminal=false
+Type=Application
+X-GNOME-Autostart-enabled=true
+OnlyShowIn=GNOME;

@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Context Tap</title>
+  <link rel="stylesheet" href="/src/style.css">
+</head>
+<body>
+  <div id="resize" hidden title="Resize width"></div>
+  <header class="titlebar" data-tauri-drag-region>
+    <strong data-tauri-drag-region>Context Tap</strong>
+    <button id="menu-button" type="button" title="Menu" aria-label="Menu">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M2 3.5h12M2 8h12M2 12.5h12"/></svg>
+    </button>
+    <button id="close-window" type="button" title="Close" aria-label="Close">✕</button>
+  </header>
+  <div id="menu" hidden>
+    <div class="style-row">
+      <button type="button" class="style-circle style-follow" data-scheme="default" title="Follow System Style"></button>
+      <button type="button" class="style-circle style-light" data-scheme="light" title="Light Style"></button>
+      <button type="button" class="style-circle style-dark" data-scheme="dark" title="Dark Style"></button>
+    </div>
+    <div class="dock-row">
+      <button id="dock-left" type="button" title="Dock left" aria-label="Dock left">
+        <svg viewBox="0 0 16 16"><path opacity=".35" d="M8 13V3h5c.55 0 1 .45 1 1v8c0 .55-.45 1-1 1z"/><path d="M3 1C1.36 1 0 2.36 0 4v8c0 1.64 1.36 3 3 3h10c1.64 0 3-1.36 3-3V4c0-1.64-1.36-3-3-3zm0 2h5v10H3c-.57 0-1-.43-1-1V4c0-.57.43-1 1-1m6 0h4c.57 0 1 .43 1 1v8c0 .57-.43 1-1 1H9z"/></svg>
+      </button>
+      <button id="dock-off" type="button" title="Default size" aria-label="Default size">
+        <svg viewBox="0 0 16 16"><path d="M3 2h10a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2zm0 2v8h10V4z"/></svg>
+      </button>
+      <button id="dock-right" type="button" title="Dock right" aria-label="Dock right">
+        <svg viewBox="0 0 16 16"><path opacity=".35" d="M8 13V3H3c-.55 0-1 .45-1 1v8c0 .55.45 1 1 1z"/><path d="M13 1c1.64 0 3 1.36 3 3v8c0 1.64-1.36 3-3 3H3C1.36 15 0 13.64 0 12V4c0-1.64 1.36-3 3-3zm0 2H8v10h5c.57 0 1-.43 1-1V4c0-.57-.43-1-1-1M7 3H3c-.57 0-1 .43-1 1v8c0 .57.43 1 1 1h4z"/></svg>
+      </button>
+    </div>
+    <label class="menu-switch">Always on Top <input id="above" type="checkbox" checked><span class="switch"></span></label>
+    <label class="menu-switch">Submit with Ctrl+Enter <input id="submit-ctrl" type="checkbox"><span class="switch"></span></label>
+    <button id="account-button" type="button" hidden></button>
+    <div id="account-card" hidden>
+      <div id="account-name"></div>
+      <div id="account-email"></div>
+      <button id="sign-out" type="button">Sign out</button>
+    </div>
+    <button id="sign-in" type="button">Sign in</button>
+  </div>
+  <p id="error" hidden></p>
+  <div id="gate">
+    <button id="gate-sign" type="button">Sign in</button>
+  </div>
+  <div id="workspace" hidden>
+    <div id="focus-row">
+      <div id="app-name">No app</div>
+      <div id="meta"><span id="method"></span> <span id="age"></span></div>
+    </div>
+    <div class="model-row">
+      <select id="model" title="Model"></select>
+      <div class="mode">
+        <button id="mode" type="button" title="Standard or Guided">S</button>
+        <div id="mode-menu" hidden>
+          <button type="button" data-mode="standard">Standard<small>Only you can prompt AI</small></button>
+          <button type="button" data-mode="guided">Guided<small>Running commands prompts the AI when all commands are done or there is an error detected.</small></button>
+        </div>
+      </div>
+    </div>
+    <div class="chat-row">
+      <select id="chat" title="Past chats"></select>
+      <div id="usage" hidden>
+        <span id="usage-main"></span>
+        <span id="usage-ratio"></span>
+        <button id="chart" type="button" title="Session" aria-label="Session">
+          <svg viewBox="0 0 16 16"><path d="M1 10h3v5H1zm5-4h3v9H6zm5-5h3v14h-3z"/></svg>
+        </button>
+      </div>
+    </div>
+    <div id="session" hidden></div>
+    <main id="history"></main>
+    <form id="composer" class="shell">
+      <textarea id="prompt" rows="2" placeholder="Ask AI something"></textarea>
+      <button id="send" type="submit" title="Send" aria-label="Send">
+        <svg viewBox="0 0 16 16"><path d="M8 2.5 13 9H9.5v4.5h-3V9H3z"/></svg>
+      </button>
+    </form>
+    <section id="strip" class="shell">
+      <div id="cards">
+        <button id="term-card" class="context-card" type="button" hidden>
+          <pre id="term-preview"></pre>
+          <span id="term-mark" class="mark"></span>
+        </button>
+        <button id="shot-card" class="context-card" type="button" hidden>
+          <img id="shot-preview" alt="Screenshot">
+          <span id="shot-mark" class="mark"></span>
+        </button>
+      </div>
+      <div id="detail-list" hidden>
+        <div class="ctx-row">
+          <input id="ctx-policy" type="checkbox" checked disabled title="These instructions are always sent">
+          <details>
+            <summary><span>Always sent</span> <em id="ctx-policy-bytes"></em> <button class="copy" type="button" title="Copy"></button></summary>
+            <pre id="ctx-policy-body" class="ctx-body"></pre>
+          </details>
+        </div>
+        <div class="ctx-row">
+          <input id="ctx-host" type="checkbox" title="Send this section">
+          <details>
+            <summary><span>Host</span> <em id="ctx-host-bytes"></em> <button class="copy" type="button" title="Copy"></button></summary>
+            <pre id="ctx-host-body" class="ctx-body"></pre>
+          </details>
+        </div>
+        <div class="ctx-row">
+          <input id="ctx-packages" type="checkbox" title="Send this section">
+          <details>
+            <summary><span>Packages</span> <em id="ctx-packages-bytes"></em> <button class="copy" type="button" title="Copy"></button></summary>
+            <pre id="ctx-packages-body" class="ctx-body"></pre>
+          </details>
+        </div>
+        <div class="ctx-row">
+          <input id="ctx-graphics" type="checkbox" title="Send this section">
+          <details>
+            <summary><span>Graphics</span> <em id="ctx-graphics-bytes"></em> <button class="copy" type="button" title="Copy"></button></summary>
+            <pre id="ctx-graphics-body" class="ctx-body"></pre>
+          </details>
+        </div>
+        <div class="ctx-row">
+          <input id="ctx-actions" type="checkbox" title="Send this section">
+          <details>
+            <summary><span>AI Instructions</span> <em id="ctx-actions-bytes"></em> <button class="copy" type="button" title="Copy"></button></summary>
+            <pre id="ctx-actions-body" class="ctx-body"></pre>
+          </details>
+        </div>
+        <div class="ctx-row">
+          <input id="ctx-data" type="checkbox" title="Send this section">
+          <details>
+            <summary><span>Data</span> <em id="ctx-data-bytes"></em> <button class="copy" type="button" title="Copy"></button></summary>
+            <pre id="ctx-data-body" class="ctx-body"></pre>
+          </details>
+        </div>
+        <div id="ctx-shot-row" class="ctx-row" hidden>
+          <input id="ctx-shot" type="checkbox" title="Send this section">
+          <details>
+            <summary><span>Screenshot</span> <em id="ctx-shot-bytes"></em> <button class="copy" type="button" title="Copy"></button></summary>
+            <img id="ctx-shot-body" alt="Screenshot">
+          </details>
+        </div>
+      </div>
+      <button id="gear" type="button" title="Show the context sent to ChatGPT" aria-label="Context details">
+        <svg viewBox="0 0 16 16"><path d="M6.2 1.5h3.6l.4 1.8a5 5 0 0 1 1.5.9l1.8-.6 1.8 3.1-1.4 1.2a5 5 0 0 1 0 1.8l1.4 1.2-1.8 3.1-1.8-.6a5 5 0 0 1-1.5.9l-.4 1.8H6.2l-.4-1.8a5 5 0 0 1-1.5-.9l-1.8.6-1.8-3.1 1.4-1.2a5 5 0 0 1 0-1.8L.7 6.7l1.8-3.1 1.8.6a5 5 0 0 1 1.5-.9zm1.8 4a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5z"/></svg>
+      </button>
+    </section>
+  </div>
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

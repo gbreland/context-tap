@@ -1,0 +1,52 @@
+mod auth;
+mod commands;
+mod facts;
+mod files;
+mod mux;
+mod platform;
+mod types;
+
+use std::sync::atomic::AtomicBool;
+use std::sync::Mutex;
+use tauri::Manager;
+
+#[cfg(target_os = "linux")]
+fn claim_desktop_id() {
+    let id = std::ffi::CString::new(types::ASSISTANT_ID).expect("desktop id");
+    unsafe {
+        g_set_prgname(id.as_ptr());
+        gdk_set_program_class(id.as_ptr());
+    }
+}
+
+#[cfg(target_os = "linux")]
+extern "C" {
+    fn g_set_prgname(name: *const std::ffi::c_char);
+    fn gdk_set_program_class(class_name: *const std::ffi::c_char);
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    #[cfg(target_os = "linux")]
+    claim_desktop_id();
+    tauri::Builder::default()
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let host = platform::open();
+            host.watch_focus(app.handle().clone());
+            if let (Ok(place), Some(window)) = (host.get_placement(), app.get_webview_window("main")) {
+                let _ = window.set_always_on_top(place.above);
+                #[cfg(target_os = "linux")]
+                platform::stop_edge_resize(&window);
+            }
+            app.manage(commands::AppState {
+                host: Mutex::new(host),
+                auth: Mutex::new(auth::Auth::load()),
+                signing_in: AtomicBool::new(false),
+            });
+            Ok(())
+        })
+        .invoke_handler(commands::handlers())
+        .run(tauri::generate_context!())
+        .expect("Context Tap failed to start");
+}
