@@ -8,7 +8,7 @@ mod types;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
-use tauri::Manager;
+use tauri::{Manager, WindowEvent};
 
 use types::Placement;
 
@@ -48,6 +48,7 @@ pub fn run() {
                     above: true,
                 });
                 let _ = host.set_placement(&window, &place.mode, place.above);
+                platform::enable_inactive_hover(&window);
                 #[cfg(target_os = "linux")]
                 platform::stop_edge_resize(&window);
             }
@@ -56,6 +57,17 @@ pub fn run() {
                 auth: Mutex::new(auth::Auth::load()),
                 signing_in: AtomicBool::new(false),
             });
+            if let Some(window) = app.get_webview_window("main") {
+                let handle = app.handle().clone();
+                let watched = window.clone();
+                window.on_window_event(move |event| {
+                    if let WindowEvent::CloseRequested { .. } = event {
+                        let Some(state) = handle.try_state::<commands::AppState>() else { return };
+                        let Ok(mut host) = state.host.lock() else { return };
+                        host.remember_close(&watched);
+                    }
+                });
+            }
             Ok(())
         })
         .invoke_handler(commands::handlers())

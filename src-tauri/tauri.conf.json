@@ -21,7 +21,8 @@
         "x": 0,
         "y": 0,
         "minWidth": 240,
-        "resizable": true
+        "resizable": true,
+        "acceptFirstMouse": true
       }
     ],
     "security": {

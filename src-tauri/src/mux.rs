@@ -34,7 +34,8 @@ pub fn mux_bin() -> String {
 }
 
 fn resolve_mux_bin() -> String {
-    if cfg!(windows) {
+    #[cfg(windows)]
+    {
         if let Some(path) = find_exe("psmux") {
             return path;
         }
@@ -188,14 +189,53 @@ fn parent_of(pid: u32) -> u32 {
     {
         return windows_parent(pid);
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        return mac_ppid(pid);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let text = fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
         parent_pid_stat(&text)
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn mac_ps(pid: u32, field: &str) -> Option<String> {
+    let output = Command::new("ps")
+        .args(["-o", &format!("{field}="), "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if text.is_empty() { None } else { Some(text) }
+}
+
+#[cfg(target_os = "macos")]
+fn mac_ppid(pid: u32) -> u32 {
+    mac_ps(pid, "ppid").and_then(|text| text.parse().ok()).unwrap_or(0)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn is_mac_terminal(name: &str) -> bool {
+    let base = name.rsplit('/').next().unwrap_or(name).trim();
+    matches!(
+        base.to_ascii_lowercase().as_str(),
+        "terminal"
+            | "iterm2"
+            | "warp"
+            | "ghostty"
+            | "alacritty"
+            | "kitty"
+            | "wezterm"
+            | "wezterm-gui"
+            | "hyper"
+    )
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn parent_pid_stat(text: &str) -> u32 {
     let Some(end) = text.rfind(')') else {
         return 0;
@@ -256,15 +296,18 @@ fn utf16_text(buf: &[u16]) -> String {
     String::from_utf16_lossy(&buf[..end])
 }
 
+#[cfg(any(windows, test))]
 fn exe_base(name: &str) -> &str {
     name.rsplit(['\\', '/']).next().unwrap_or(name)
 }
 
+#[cfg(any(windows, test))]
 fn is_console_host_exe(name: &str) -> bool {
     let base = exe_base(name);
     base.eq_ignore_ascii_case("conhost.exe") || base.eq_ignore_ascii_case("openconsole.exe")
 }
 
+#[cfg(windows)]
 fn is_shell_exe(name: &str) -> bool {
     let base = exe_base(name);
     base.eq_ignore_ascii_case("powershell.exe")
@@ -272,6 +315,7 @@ fn is_shell_exe(name: &str) -> bool {
         || base.eq_ignore_ascii_case("cmd.exe")
 }
 
+#[cfg(windows)]
 fn is_terminal_exe(name: &str) -> bool {
     let base = exe_base(name);
     base.eq_ignore_ascii_case("windowsterminal.exe") || base.eq_ignore_ascii_case("wt.exe")
@@ -317,6 +361,7 @@ fn parse_clients(text: &str) -> Vec<Client> {
 }
 
 fn window_match_pids(window_pid: u32) -> Vec<u32> {
+    #[cfg_attr(not(windows), allow(unused_mut))]
     let mut pids = vec![window_pid];
     #[cfg(windows)]
     {
@@ -347,7 +392,12 @@ fn shell_window(pid: u32) -> bool {
         }
         return false;
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        let Some(name) = mac_ps(pid, "comm") else { return false };
+        return is_mac_terminal(&name);
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     {
         let _ = pid;
         false
@@ -523,27 +573,96 @@ pub fn send_to_pane(pane_id: &str, text: &str) -> Result<(), String> {
 pub fn shell_end(window_pid: u32) -> Option<ShellEnd> {
     if let Ok(Some(found)) = context_for_pid(window_pid, 50) {
         if !found.tty.is_empty() && found.pid > 0 {
+            let (pid, at_prompt) = prompt_target(found.pid, &found.tty);
             return Some(ShellEnd {
                 tty: found.tty,
-                pid: found.pid,
-                shell: shell_kind(found.pid, &found.shell),
+                pid,
+                shell: shell_kind(pid, &found.shell),
                 pane_id: found.pane_id,
+                at_prompt,
             });
         }
     }
     find_shell(window_pid, 0).map(|found| ShellEnd {
         shell: shell_kind(found.pid, &found.shell),
+        at_prompt: true,
         ..found
     })
 }
 
+fn is_prompt_shell(comm: &str) -> bool {
+    matches!(shell_name(comm), "zsh" | "bash" | "fish" | "sh" | "dash")
+}
+
+fn prompt_target(pane_pid: u32, tty: &str) -> (u32, bool) {
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(fg) = foreground_pid(tty) {
+            let mut pid = fg;
+            for _ in 0..16 {
+                if pid == 0 {
+                    break;
+                }
+                if is_prompt_shell(&comm_of(pid)) {
+                    return (pid, pid == fg);
+                }
+                if pid == pane_pid {
+                    break;
+                }
+                let parent = parent_of(pid);
+                if parent == 0 || parent == pid {
+                    break;
+                }
+                pid = parent;
+            }
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = tty;
+    }
+    (pane_pid, true)
+}
+
+#[cfg(target_os = "macos")]
+fn foreground_pid(tty: &str) -> Option<u32> {
+    let name = tty.rsplit('/').next().unwrap_or(tty).trim();
+    if name.is_empty() {
+        return None;
+    }
+    let output = Command::new("ps")
+        .args(["-t", name, "-o", "pid=,tpgid="])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    for line in text.lines() {
+        let mut parts = line.split_whitespace();
+        let pid = parts.next()?.parse::<u32>().ok()?;
+        let group = parts.next()?.parse::<u32>().ok()?;
+        if pid != 0 && pid == group {
+            return Some(pid);
+        }
+    }
+    None
+}
+
 fn shell_kind(pid: u32, command: &str) -> String {
     let comm = comm_of(pid);
-    if comm == "fish" || command == "fish" {
-        "fish".into()
-    } else {
-        "bash".into()
+    if shell_name(&comm) == "fish" || shell_name(command) == "fish" {
+        return "fish".into();
     }
+    if shell_name(&comm) == "zsh" || shell_name(command) == "zsh" {
+        return "zsh".into();
+    }
+    "bash".into()
+}
+
+fn shell_name(name: &str) -> &str {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
+    base.strip_prefix('-').unwrap_or(base)
 }
 
 fn find_shell(pid: u32, depth: u32) -> Option<ShellEnd> {
@@ -558,6 +677,7 @@ fn find_shell(pid: u32, depth: u32) -> Option<ShellEnd> {
             pid,
             shell: comm,
             pane_id: String::new(),
+            at_prompt: true,
         });
     }
     for child in child_pids(pid) {
@@ -573,15 +693,25 @@ fn find_shell(pid: u32, depth: u32) -> Option<ShellEnd> {
             pid,
             shell: if comm.is_empty() { "bash".into() } else { comm },
             pane_id: String::new(),
+            at_prompt: true,
         })
     }
 }
 
 fn comm_of(pid: u32) -> String {
-    fs::read_to_string(format!("/proc/{pid}/comm"))
-        .unwrap_or_default()
-        .trim()
-        .to_string()
+    #[cfg(target_os = "macos")]
+    {
+        return mac_ps(pid, "comm")
+            .map(|text| text.rsplit('/').next().unwrap_or(&text).trim().to_string())
+            .unwrap_or_default();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        fs::read_to_string(format!("/proc/{pid}/comm"))
+            .unwrap_or_default()
+            .trim()
+            .to_string()
+    }
 }
 
 fn pts_of(pid: u32) -> String {
@@ -640,6 +770,41 @@ mod tests {
         assert!(is_console_host_exe(r"C:\Windows\System32\OpenConsole.exe"));
         assert!(!is_console_host_exe("powershell.exe"));
         assert!(!is_console_host_exe("WindowsTerminal.exe"));
+    }
+
+    #[test]
+    fn shell_binary_names() {
+        assert_eq!(super::shell_name("zsh"), "zsh");
+        assert_eq!(super::shell_name("-zsh"), "zsh");
+        assert_eq!(super::shell_name("/bin/zsh"), "zsh");
+        assert_eq!(super::shell_name("fish"), "fish");
+    }
+
+    #[test]
+    fn mac_terminal_names() {
+        assert!(super::is_mac_terminal("Terminal"));
+        assert!(super::is_mac_terminal("/System/Applications/Utilities/Terminal.app/Contents/MacOS/Terminal"));
+        assert!(super::is_mac_terminal("iTerm2"));
+        assert!(!super::is_mac_terminal("Safari"));
+        assert!(!super::is_mac_terminal("Cursor"));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn mac_terminal_window_reaches_tmux_client() {
+        let Ok(listed) = super::run_mux(&[
+            "list-clients".into(),
+            "-F".into(),
+            "#{client_pid}\t#{session_name}\t#{client_activity}\t#{client_flags}".into(),
+        ]) else {
+            return;
+        };
+        let clients = super::parse_clients(&listed);
+        let Some(client) = clients.first() else { return };
+        let chain = super::ancestors(client.pid);
+        let Some(host) = chain.iter().copied().find(|pid| super::shell_window(*pid)) else { return };
+        let state = super::context_for_pid(host, 5).unwrap();
+        assert!(state.is_some(), "terminal pid {host} did not match tmux client {}", client.pid);
     }
 
     #[test]

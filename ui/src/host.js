@@ -55,5 +55,6 @@ export const host = {
     signOut: () => invoke('sign_out'),
     models: () => invoke('list_models'),
     reply: (model, input, cacheKey) => invoke('stream_reply', { model, input, cacheKey }),
+    hoverZones: zones => invoke('set_hover_zones', { zones }),
     openUrl: url => invoke('plugin:opener|open_url', { url }),
 };

@@ -64,7 +64,12 @@ pub fn ensure_helper(shell: &str, body: &str) -> Result<(), String> {
 }
 
 fn helper_path(shell: &str) -> PathBuf {
-    helper_dir().join(if shell == "fish" { "g.fish" } else { "g.sh" })
+    let name = match shell {
+        "fish" => "g.fish",
+        "zsh" => "g.zsh",
+        _ => "g.sh",
+    };
+    helper_dir().join(name)
 }
 
 fn mtime(path: &Path) -> u64 {

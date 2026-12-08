@@ -59,6 +59,7 @@ pub struct ShellEnd {
     pub pid: u32,
     pub shell: String,
     pub pane_id: String,
+    pub at_prompt: bool,
 }
 
 pub fn placement_mode(mode: &str) -> String {

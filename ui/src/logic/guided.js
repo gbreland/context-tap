@@ -77,6 +77,41 @@ else
 end
 `;
 
+export const ZSH_HELPER = `__ct_prompt() {
+  local code=$?
+  local dir="$HOME/.local/share/context-tap"
+  local pending="$dir/shells/$$.pending"
+  [[ -f "$pending" ]] || return 0
+  local id left
+  read -r id left < "$pending" || return 0
+  if [[ "$code" -ne 0 ]]; then
+    rm -f "$pending"
+    printf '%s %s\\n' "$id" "$code" > "$dir/shells/$$.status"
+    return 0
+  fi
+  left=\${left:-1}
+  left=\$((left - 1))
+  if [[ "$left" -gt 0 ]]; then
+    printf '%s %s\\n' "$id" "$left" > "$pending"
+    return 0
+  fi
+  rm -f "$pending"
+  printf '%s %s\\n' "$id" "$code" > "$dir/shells/$$.status"
+}
+
+if [[ -z \${__ct_zsh:-} ]]; then
+  __ct_zsh=1
+  precmd_functions+=(__ct_prompt)
+fi
+mkdir -p "$HOME/.local/share/context-tap/shells"
+echo $$ > "$HOME/.local/share/context-tap/shells/$$"
+if [[ \${COLUMNS:-80} -lt 70 ]]; then
+  printf '\\033[2A\\033[J'
+else
+  printf '\\033[1A\\033[2K'
+fi
+`;
+
 const OUTPUT_LIMIT = 8000;
 
 export function makeRunId() {
@@ -130,7 +165,18 @@ export function commandBody(text) {
 export function hookLine(shell = 'bash') {
     if (shell === 'fish')
         return ` source ${HELPER_DIR}/g.fish`;
+    if (shell === 'zsh')
+        return ` source ${HELPER_DIR}/g.zsh`;
     return ` . ${HELPER_DIR}/g.sh`;
+}
+
+export function closesGuidedSet(body, lastBody, wholeBody) {
+    const run = String(body ?? '').trim();
+    if (!run)
+        return false;
+    if (lastBody && run === String(lastBody).trim())
+        return true;
+    return Boolean(wholeBody) && run === String(wholeBody).trim();
 }
 
 function scanLine(line, state) {

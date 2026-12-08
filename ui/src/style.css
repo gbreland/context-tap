@@ -427,7 +427,8 @@ button:disabled, select:disabled {
 #history {
   overflow-x: hidden;
   overflow-y: auto;
-  padding: 8px 12px;
+  overflow-anchor: none;
+  padding: 8px 12px 72px;
   scrollbar-width: thin;
   scrollbar-color: color-mix(in srgb, var(--fg) 45%, transparent) transparent;
   display: flex;
@@ -476,6 +477,7 @@ button:disabled, select:disabled {
   max-width: 100%;
 }
 .prompt-body, .md { line-height: 1.4; }
+.md + .md { margin-top: 0.65em; }
 .md a {
   color: var(--accent);
   overflow-wrap: anywhere;
@@ -512,6 +514,10 @@ html[data-scheme="light"] .prompt-body { color: var(--accent); }
   position: relative;
   padding: 0;
   overflow: hidden;
+}
+
+.md-code + .md-code {
+  margin-top: 6px;
 }
 
 .md-code pre {
@@ -608,6 +614,26 @@ html[data-scheme="light"] .prompt-body { color: var(--accent); }
   color: var(--accent-fg);
   background: var(--accent);
   border-radius: 0 8px 8px 0;
+  cursor: pointer;
+}
+
+.play:disabled,
+.run-all:disabled {
+  cursor: pointer;
+}
+
+html.run-off .play {
+  pointer-events: none;
+}
+
+html.run-off .play svg,
+html.run-off .run-all {
+  visibility: hidden;
+  pointer-events: none;
+}
+
+html.run-off .command-shell {
+  background: var(--card);
 }
 
 .play.done-ok { background: #1b4332; }
@@ -620,6 +646,7 @@ html[data-scheme="light"] .prompt-body { color: var(--accent); }
   background: var(--card);
   color: inherit;
   padding: 0.3rem 0.6rem;
+  cursor: pointer;
 }
 
 .shell {
@@ -807,3 +834,18 @@ textarea {
 
 #gear { border-radius: 0; }
 #gear.on { background: color-mix(in srgb, var(--accent) 70%, var(--card)); }
+
+/* macOS WebKit draws the scrollbar over the content. Stretch these boxes to the prompt edge. */
+html[data-os="mac"] .user-message {
+  width: calc(100% + 4px);
+  margin-right: -4px;
+}
+
+html[data-os="mac"] .command-shell {
+  width: calc(100% + 6px);
+  margin-right: -6px;
+}
+
+html[data-os="mac"] .user-message > .prompt-head > .copy {
+  margin-right: 0;
+}

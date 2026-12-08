@@ -41,6 +41,12 @@ struct Cache {
     monitor: String,
     #[cfg(windows)]
     startup: bool,
+    #[cfg(target_os = "macos")]
+    frame_x: f64,
+    #[cfg(target_os = "macos")]
+    frame_y: f64,
+    #[cfg(target_os = "macos")]
+    frame_h: f64,
 }
 
 pub struct DesktopShell {
@@ -55,12 +61,12 @@ fn placement_path() -> PathBuf {
         .join("placement.json")
 }
 
-fn stored_placement() -> (String, bool, i32, String) {
+fn stored_placement() -> (String, bool, i32, String, Option<(f64, f64, f64)>) {
     let Ok(text) = std::fs::read_to_string(placement_path()) else {
-        return ("left".into(), true, 0, String::new());
+        return ("left".into(), true, 0, String::new(), None);
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return ("left".into(), true, 0, String::new());
+        return ("left".into(), true, 0, String::new(), None);
     };
     let mode = match value.get("mode").and_then(|item| item.as_str()) {
         Some(mode) => placement_mode(mode),
@@ -69,27 +75,42 @@ fn stored_placement() -> (String, bool, i32, String) {
     let above = value.get("above").and_then(|item| item.as_bool()).unwrap_or(true);
     let width = value.get("width").and_then(|item| item.as_i64()).unwrap_or(0).max(0) as i32;
     let monitor = value.get("monitor").and_then(|item| item.as_str()).unwrap_or("").to_string();
-    (mode, above, width, monitor)
+    let frame = match (
+        value.get("x").and_then(|item| item.as_f64()),
+        value.get("y").and_then(|item| item.as_f64()),
+        value.get("height").and_then(|item| item.as_f64()),
+    ) {
+        (Some(x), Some(y), Some(height)) if height >= 100.0 => Some((x, y, height)),
+        _ => None,
+    };
+    (mode, above, width, monitor, frame)
 }
 
-fn store_placement(mode: &str, above: bool, width: i32, monitor: &str) {
+fn store_placement(mode: &str, above: bool, width: i32, monitor: &str, frame: Option<(f64, f64, f64)>) {
     let path = placement_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(
-        path,
-        serde_json::json!({ "mode": mode, "above": above, "width": width, "monitor": monitor }).to_string(),
-    );
+    let mut value = serde_json::json!({ "mode": mode, "above": above, "width": width, "monitor": monitor });
+    if let Some((x, y, height)) = frame {
+        value["x"] = serde_json::json!(x);
+        value["y"] = serde_json::json!(y);
+        value["height"] = serde_json::json!(height);
+    }
+    let _ = std::fs::write(path, value.to_string());
 }
 
 impl DesktopShell {
     pub fn open() -> Self {
-        let (mode, above, width, monitor) = stored_placement();
+        let (mode, above, width, monitor, frame) = stored_placement();
         #[cfg(not(windows))]
         let width = if width < 210 { 380 } else { width };
+        #[cfg(windows)]
+        let _ = frame;
         #[cfg(not(windows))]
         let _monitor = monitor;
+        #[cfg(target_os = "macos")]
+        let (frame_x, frame_y, frame_h) = frame.unwrap_or((0.0, 0.0, 0.0));
         Self {
             cache: Arc::new(Mutex::new(Cache {
                 shots: HashMap::new(),
@@ -119,6 +140,12 @@ impl DesktopShell {
                 monitor,
                 #[cfg(windows)]
                 startup: true,
+                #[cfg(target_os = "macos")]
+                frame_x,
+                #[cfg(target_os = "macos")]
+                frame_y,
+                #[cfg(target_os = "macos")]
+                frame_h,
             })),
         }
     }
@@ -191,7 +218,16 @@ impl super::ShellHost for DesktopShell {
             persist(&mut cache);
         }
         #[cfg(not(windows))]
-        store_placement(&mode, above, width, "");
+        {
+            let frame = floating_frame(window, &mode);
+            if let Some((x, y, height)) = frame {
+                let mut cache = self.lock();
+                cache.frame_x = x;
+                cache.frame_y = y;
+                cache.frame_h = height;
+            }
+            store_placement(&mode, above, width, "", frame);
+        }
         placed
     }
 
@@ -220,25 +256,73 @@ impl super::ShellHost for DesktopShell {
     }
 
     fn set_width(&mut self, window: &WebviewWindow, width: i32) -> Result<(), String> {
-        let width = width.max(210);
-        let mode = {
-            let mut cache = self.lock();
-            cache.width = width;
-            #[cfg(windows)]
-            persist(&mut cache);
-            cache.mode.clone()
-        };
-        if mode != "left" && mode != "right" {
-            return Ok(());
-        }
         #[cfg(windows)]
         {
+            let width = width.max(210);
+            let mode = {
+                let mut cache = self.lock();
+                cache.width = width;
+                persist(&mut cache);
+                cache.mode.clone()
+            };
+            if mode != "left" && mode != "right" {
+                return Ok(());
+            }
             return live_width(window, &mode, width);
         }
         #[cfg(not(windows))]
         {
-            let above = self.lock().above;
+            let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+            let width = ((width as f64) / scale).round().max(210.0) as i32;
+            let (mode, above) = {
+                let mut cache = self.lock();
+                cache.width = width;
+                (cache.mode.clone(), cache.above)
+            };
+            let frame = floating_frame(window, &mode);
+            if let Some((x, y, height)) = frame {
+                let mut cache = self.lock();
+                cache.frame_x = x;
+                cache.frame_y = y;
+                cache.frame_h = height;
+            }
+            store_placement(&mode, above, width, "", frame);
+            if mode != "left" && mode != "right" {
+                return Ok(());
+            }
             apply_placement(window, &self.cache, &mode, above, width)
+        }
+    }
+
+    fn remember_close(&mut self, window: &WebviewWindow) {
+        #[cfg(target_os = "macos")]
+        {
+            let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+            let mut cache = self.lock();
+            if let Ok(size) = window.outer_size() {
+                let size = size.to_logical::<f64>(scale);
+                cache.width = (size.width.round() as i32).max(210);
+                if cache.mode == "off" {
+                    cache.frame_h = size.height;
+                }
+            }
+            if cache.mode == "off" {
+                if let Ok(pos) = window.outer_position() {
+                    let pos = pos.to_logical::<f64>(scale);
+                    cache.frame_x = pos.x;
+                    cache.frame_y = pos.y;
+                }
+            }
+            let frame = if cache.mode == "off" && cache.frame_h >= 100.0 {
+                Some((cache.frame_x, cache.frame_y, cache.frame_h))
+            } else {
+                None
+            };
+            store_placement(&cache.mode, cache.above, cache.width, "", frame);
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = window;
         }
     }
 
@@ -397,22 +481,80 @@ fn watch_mac(app: AppHandle, cache: Arc<Mutex<Cache>>) {
 }
 
 #[cfg(target_os = "macos")]
-fn apply_placement(window: &WebviewWindow, _cache: &Mutex<Cache>, mode: &str, above: bool, width: i32) -> Result<(), String> {
+fn apply_placement(window: &WebviewWindow, cache: &Mutex<Cache>, mode: &str, above: bool, width: i32) -> Result<(), String> {
     window.set_always_on_top(above).map_err(|err| err.to_string())?;
     if mode == "off" {
+        let frame = cache.lock().ok().and_then(|state| {
+            if state.frame_h >= 100.0 {
+                Some((state.frame_x, state.frame_y, state.frame_h))
+            } else {
+                None
+            }
+        });
+        if let Some((x, y, height)) = frame {
+            let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize { width: width as f64, height }));
+            let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y }));
+        }
         return Ok(());
     }
-    let Some(monitor) = window.current_monitor().map_err(|err| err.to_string())? else {
+    let Some((origin_x, origin_y, area_w, area_h)) = visible_area(window) else {
         return Ok(());
     };
-    let scale = monitor.scale_factor();
-    let size = monitor.size();
-    let screen_w = size.width as f64 / scale;
-    let screen_h = size.height as f64 / scale;
-    let x = if mode == "right" { (screen_w - width as f64).max(0.0) } else { 0.0 };
-    let _ = window.set_size(tauri::Size::Logical(tauri::LogicalSize { width: width as f64, height: screen_h }));
-    let _ = window.set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y: 0.0 }));
+    let width = (width as f64).clamp(210.0, area_w.max(210.0));
+    let x = if mode == "right" {
+        origin_x + (area_w - width).max(0.0)
+    } else {
+        origin_x
+    };
+    window
+        .set_size(tauri::Size::Logical(tauri::LogicalSize { width, height: area_h }))
+        .map_err(|err| err.to_string())?;
+    window
+        .set_position(tauri::Position::Logical(tauri::LogicalPosition { x, y: origin_y }))
+        .map_err(|err| err.to_string())?;
     Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn floating_frame(window: &WebviewWindow, mode: &str) -> Option<(f64, f64, f64)> {
+    if mode != "off" {
+        return None;
+    }
+    let scale = window.scale_factor().unwrap_or(1.0).max(0.1);
+    let pos = window.outer_position().ok()?.to_logical::<f64>(scale);
+    let size = window.outer_size().ok()?.to_logical::<f64>(scale);
+    Some((pos.x, pos.y, size.height))
+}
+
+#[cfg(target_os = "macos")]
+fn visible_area(window: &WebviewWindow) -> Option<(f64, f64, f64, f64)> {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSScreen;
+
+    let mtm = MainThreadMarker::new()?;
+    let main = NSScreen::mainScreen(mtm)?;
+    let primary = main.frame();
+    let primary_top = primary.origin.y + primary.size.height;
+    let mut visible = main.visibleFrame();
+    if let Ok(place) = window.outer_position() {
+        let scale = window.scale_factor().unwrap_or(1.0);
+        let place = place.to_logical::<f64>(scale);
+        let point_x = place.x;
+        let point_y = primary_top - place.y;
+        for candidate in NSScreen::screens(mtm).iter() {
+            let frame = candidate.frame();
+            let inside = point_x >= frame.origin.x
+                && point_x <= frame.origin.x + frame.size.width
+                && point_y >= frame.origin.y
+                && point_y <= frame.origin.y + frame.size.height;
+            if inside {
+                visible = candidate.visibleFrame();
+                break;
+            }
+        }
+    }
+    let y = primary_top - (visible.origin.y + visible.size.height);
+    Some((visible.origin.x, y, visible.size.width, visible.size.height))
 }
 
 #[cfg(windows)]
@@ -1050,6 +1192,7 @@ fn appbar_held() -> bool {
         .is_some_and(|state| state.appbar)
 }
 
+#[cfg(windows)]
 fn move_dock(hwnd: windows::Win32::Foundation::HWND, mode: &str, width: i32) -> Result<(), String> {
     use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, MoveWindow};
@@ -1117,7 +1260,7 @@ fn persist(cache: &mut Cache) {
         }
     }
     let width = if cache.width < 100 { 0 } else { cache.width };
-    store_placement(&cache.mode, cache.above, width, &cache.monitor);
+    store_placement(&cache.mode, cache.above, width, &cache.monitor, None);
 }
 
 #[cfg(windows)]

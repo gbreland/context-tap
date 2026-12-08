@@ -4,6 +4,10 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Context Tap</title>
+  <script>
+    document.documentElement.dataset.os = /Macintosh|Mac OS X/.test(navigator.userAgent) ? 'mac'
+      : /Windows/.test(navigator.userAgent) ? 'windows' : 'linux';
+  </script>
   <link rel="stylesheet" href="/src/style.css">
 </head>
 <body>

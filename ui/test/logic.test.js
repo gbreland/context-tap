@@ -7,7 +7,7 @@ import { allowFrom, decide, decision, splitFresh } from '../src/logic/context.js
 import { commandUnits, withEnter } from '../src/logic/insert.js';
 import { isTerminalAction, linkSpans, markdownBlocks } from '../src/logic/markdown.js';
 import { clientForWindow, parentPid, parseActivePane, parseClients } from '../src/logic/tmux-parse.js';
-import { commandBody, groupExpect, groupName, parseRun } from '../src/logic/guided.js';
+import { closesGuidedSet, commandBody, groupExpect, groupName, hookLine, parseRun, ZSH_HELPER } from '../src/logic/guided.js';
 
 test('parent pid and tmux client match', () => {
     assert.equal(parentPid('123 (bash) S 45 123 123'), 45);
@@ -29,6 +29,20 @@ test('active pane parser', () => {
     const pane = parseActivePane('%1\t0\t/tmp\tbash\t/dev/pts/1\t9\tone\n%2\t1\t/home\tzsh\t/dev/pts/2\t10\ttwo');
     assert.equal(pane.id, '%2');
     assert.equal(pane.command, 'zsh');
+});
+
+test('guided send waits for the last command', () => {
+    assert.equal(closesGuidedSet('echo one', 'echo two', 'echo one\necho two'), false);
+    assert.equal(closesGuidedSet('echo two', 'echo two', 'echo one\necho two'), true);
+    assert.equal(closesGuidedSet('echo one\necho two', 'echo two', 'echo one\necho two'), true);
+    assert.equal(closesGuidedSet('echo two', '', ''), false);
+});
+
+test('zsh hook watches the prompt', () => {
+    assert.equal(hookLine('zsh'), ' source ~/.local/share/context-tap/g.zsh');
+    assert.match(ZSH_HELPER, /precmd_functions/);
+    assert.match(ZSH_HELPER, /\$\{left:-1\}/);
+    assert.doesNotMatch(ZSH_HELPER, /PROMPT_COMMAND/);
 });
 
 test('command groups keep a heredoc together', () => {

@@ -206,6 +206,11 @@ fn sign_out(state: State<AppState>) {
 }
 
 #[tauri::command]
+fn set_hover_zones(zones: Vec<crate::platform::HoverZone>) {
+    crate::platform::set_hover_zones(zones);
+}
+
+#[tauri::command]
 fn list_models(state: State<AppState>) -> Result<Vec<crate::auth::ModelRow>, String> {
     auth(&state).list_models()
 }
@@ -257,5 +262,6 @@ pub fn handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sy
         sign_out,
         list_models,
         stream_reply,
+        set_hover_zones,
     ]
 }

@@ -4,7 +4,7 @@ import { allowFrom, decision, decide } from './logic/context.js';
 import { isPowerShellHost } from './logic/shell-app.js';
 import { chatTitle, emptyIndex, normalizeIndex, upsertChat } from './logic/chats.js';
 import {
-    BASH_HELPER, FISH_HELPER, commandBody, commandOutput, consoleDone, consoleStart,
+    BASH_HELPER, FISH_HELPER, ZSH_HELPER, closesGuidedSet, commandBody, commandOutput, consoleDone, consoleStart,
     expectOk, groupExpect, groupName, hookLine, makeRunId, parseRun, promptCount, resultsHeader, resultsText,
 } from './logic/guided.js';
 import { GUIDED_TEXT, TERMINAL_ACTION_TEXT } from './logic/markdown.js';
@@ -76,6 +76,10 @@ function shotId() {
 
 function terminalOn() {
     return terminal?.kind === 'terminal' && Boolean(terminal.text?.trim());
+}
+
+function terminalContext() {
+    return terminal?.kind === 'terminal';
 }
 
 function actionsOn() {
@@ -289,6 +293,7 @@ function paintHeader() {
         $(id).classList.toggle('on', id === `dock-${dockMode === 'off' ? 'off' : dockMode}`);
     syncRunButtons();
     syncResize();
+    document.documentElement.classList.toggle('run-off', !terminalContext());
 }
 
 function syncResize() {
@@ -373,6 +378,33 @@ function queueStreamPaint() {
     });
 }
 
+function openFence(text) {
+    let open = '';
+    for (const line of String(text ?? '').split('\n')) {
+        const fence = /^(```+|~~~+)/.exec(line.trim());
+        if (!fence)
+            continue;
+        const mark = fence[1].slice(0, 3);
+        if (!open)
+            open = mark;
+        else if (line.trim() === open)
+            open = '';
+    }
+    return open;
+}
+
+function streamShown(text) {
+    const source = String(text ?? '');
+    if (!source || source.endsWith('\n'))
+        return source;
+    const cut = source.lastIndexOf('\n');
+    const head = cut >= 0 ? source.slice(0, cut + 1) : '';
+    const tail = cut >= 0 ? source.slice(cut + 1) : source;
+    if (/^`|^~{3}/.test(tail) || openFence(head))
+        return head;
+    return source;
+}
+
 function paintStream() {
     const message = messages[messages.length - 1];
     const last = history.lastElementChild;
@@ -380,8 +412,13 @@ function paintStream() {
         render();
         return;
     }
+    const shown = streamShown(message.text);
+    if (shown === (last.dataset.shown ?? ''))
+        return;
     painting = true;
-    last.replaceWith(renderMessage(message));
+    const next = renderMessage({ ...message, text: shown });
+    next.dataset.shown = shown;
+    last.replaceWith(next);
     if (followBottom)
         history.scrollTop = history.scrollHeight;
     painting = false;
@@ -618,16 +655,20 @@ function copyButton(text) {
     return copy;
 }
 
+function copyCard(text) {
+    const card = document.createElement('div');
+    card.className = 'md-code';
+    const pre = document.createElement('pre');
+    pre.textContent = text;
+    card.append(pre, copyButton(text));
+    return card;
+}
+
 function codeCard(part) {
     const wrap = document.createElement('div');
     const commands = isTerminalAction(part.lang) || isShellLang(part.lang);
     if (!commands) {
-        const card = document.createElement('div');
-        card.className = 'md-code';
-        const pre = document.createElement('pre');
-        pre.textContent = part.text;
-        card.append(pre, copyButton(part.text));
-        wrap.append(card);
+        wrap.append(copyCard(part.text));
         return wrap;
     }
     const units = commandUnits(part.text);
@@ -646,7 +687,7 @@ function codeCard(part) {
         shell.append(body, copyButton(commandBody(unit)), play);
         wrap.append(shell);
     }
-    if (units.length > 1 && terminalOn()) {
+    if (units.length > 1) {
         const all = document.createElement('button');
         all.type = 'button';
         all.className = 'run-all';
@@ -764,31 +805,40 @@ async function runCommand(text, guided) {
     const end = await host.shellEnd(working.pid);
     if (!end?.pid)
         return showError(new Error('Cannot write to the terminal.'));
-    const shell = end.shell === 'fish' ? 'fish' : 'bash';
-    for (const current of runs.values()) {
-        if (current.state === 'running' && current.pid === end.pid)
-            return showError(new Error('A command is still running in this terminal.'));
-    }
+    const shell = end.shell === 'fish' ? 'fish' : end.shell === 'zsh' ? 'zsh' : 'bash';
     const id = makeRunId();
     const name = groupName(text) || 'Command';
     const run = {
         id, name, shell, body, text,
         pid: end.pid, tty: end.tty, paneId: end.paneId || terminal?.paneId || '',
         expect: groupExpect(text), state: 'running', phase: 'hook', startedAt: Date.now(),
-        code: null, output: '', sent: false,
+        code: null, output: '', sent: false, waitPrompt: end.atPrompt === false,
     };
     runs.set(id, run);
     try {
-        await host.ensureHelper(shell, shell === 'fish' ? FISH_HELPER : BASH_HELPER);
+        const helper = shell === 'fish' ? FISH_HELPER : shell === 'zsh' ? ZSH_HELPER : BASH_HELPER;
+        await host.ensureHelper(shell, helper);
         if (await host.helperFresh(end.pid, shell))
             await armRun(run);
-        else
+        else if (!run.waitPrompt)
             await host.insert(working.appId, run.paneId, withEnter(hookLine(shell)));
         await host.focusApp(working.appId);
     } catch (error) {
-        run.state = 'lost';
-        showError(error);
+        if (failRun(run, error?.message || String(error)))
+            sendResults([...runs.values()]).catch(showError);
     }
+}
+
+function failRun(run, message) {
+    run.state = 'done';
+    run.code = 127;
+    run.output = message;
+    run.matched = false;
+    run.seconds = Math.max(0, Math.round((Date.now() - run.startedAt) / 1000));
+    paintRun(run);
+    showError(new Error(message));
+    const keys = latestCommandKeys();
+    return mode === 'guided' && closesGuidedSet(run.body, keys.lastBody, keys.wholeBody);
 }
 
 async function armRun(run) {
@@ -798,6 +848,27 @@ async function armRun(run) {
         throw new Error('Cannot write to the terminal.');
     await host.killWinch(run.pid);
     run.phase = 'arming';
+}
+
+function latestCommandKeys() {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+        const message = messages[i];
+        if (message.role !== 'assistant')
+            continue;
+        const blocks = [];
+        for (const part of markdownBlocks(message.text || '')) {
+            if (isTerminalAction(part.lang) || isShellLang(part.lang))
+                blocks.push(part.text);
+        }
+        if (!blocks.length)
+            continue;
+        const units = commandUnits(blocks[blocks.length - 1]);
+        return {
+            lastBody: commandBody(units[units.length - 1] || ''),
+            wholeBody: commandBody(blocks[blocks.length - 1]),
+        };
+    }
+    return { lastBody: '', wholeBody: '' };
 }
 
 let checking = false;
@@ -819,9 +890,20 @@ async function checkRuns() {
             if (run.phase === 'hook') {
                 if (await host.helperFresh(run.pid, run.shell))
                     await armRun(run);
-                else if (Date.now() - run.startedAt > 4000) {
-                    run.state = 'lost';
-                    showError(new Error('The terminal did not accept the guided hook.'));
+                else if (run.waitPrompt) {
+                    const again = await host.shellEnd(working.pid);
+                    if (again?.atPrompt && again.pid) {
+                        run.pid = again.pid;
+                        run.tty = again.tty || run.tty;
+                        run.shell = again.shell === 'fish' ? 'fish' : again.shell === 'zsh' ? 'zsh' : 'bash';
+                        run.waitPrompt = false;
+                        run.startedAt = Date.now();
+                        await host.ensureHelper(run.shell, run.shell === 'fish' ? FISH_HELPER : run.shell === 'zsh' ? ZSH_HELPER : BASH_HELPER);
+                        await host.insert(working.appId, run.paneId, withEnter(hookLine(run.shell)));
+                    }
+                } else if (await hookRejected(run)) {
+                    if (failRun(run, 'The terminal did not accept the guided hook.'))
+                        report = true;
                 }
                 continue;
             }
@@ -846,9 +928,8 @@ async function checkRuns() {
             run.output = commandOutput('', parsed.output, run.body);
             run.matched = expectOk(run.output, run.expect);
             paintRun(run);
-            const failed = run.code !== 0 || run.matched === false;
-            const busy = [...runs.values()].some(item => item.state === 'running');
-            if (mode === 'guided' && (!busy || failed))
+            const keys = latestCommandKeys();
+            if (mode === 'guided' && closesGuidedSet(run.body, keys.lastBody, keys.wholeBody))
                 report = true;
         }
     } finally {
@@ -861,13 +942,18 @@ async function checkRuns() {
 function paintRun(run) {
     const buttons = [...document.querySelectorAll('.play')];
     for (const button of buttons) {
-        if (button.dataset.unit !== run.body && button.dataset.unit !== (run.name || run.body))
+        if (button.dataset.unit !== run.text && button.dataset.unit !== run.body)
             continue;
         const ok = run.code === 0 && run.matched !== false;
         button.classList.toggle('done-ok', run.state === 'done' && ok);
         button.classList.toggle('done-bad', run.state === 'done' && !ok);
         button.title = `${ok ? 'Success' : 'Failure'} · exit ${run.code}`;
     }
+}
+
+async function hookRejected(run) {
+    const text = await paneText(run);
+    return /no such file or directory:/.test(text) && /context-tap\/g\.(zsh|sh|fish)/.test(text);
 }
 
 async function paneText(run) {
@@ -882,6 +968,7 @@ async function paneText(run) {
 
 async function refreshContext() {
     if (!working.appId) {
+        terminal = null;
         paintHeader();
         return;
     }
@@ -1036,6 +1123,7 @@ async function sendMessage(text, extra = {}) {
         user.cachedTokens = result.cached;
         await saveChats();
         render();
+        stickToBottom();
         return true;
     } catch (error) {
         messages.pop();
@@ -1117,6 +1205,7 @@ async function boot() {
     allow = allowFrom(await loadJson('context-allow.json', null));
     const layout = await loadJson('layout.json', {});
     mode = layout.mode === 'guided' ? 'guided' : 'standard';
+    const savedModel = typeof layout.model === 'string' ? layout.model : '';
     submitCtrl = Boolean(layout.submitCtrl);
     $('submit-ctrl').checked = submitCtrl;
     applyScheme(layout.scheme || 'default');
@@ -1151,6 +1240,8 @@ async function boot() {
             option.textContent = row.displayName || row.slug;
             select.append(option);
         }
+        if ([...select.options].some(option => option.value === savedModel))
+            select.value = savedModel;
         model = select.value;
     }
     facts = await host.facts().catch(() => facts);
@@ -1163,7 +1254,7 @@ async function boot() {
         working = { appId: focused.appId, name: focused.name, title: focused.title, pid: focused.pid };
     await refreshContext();
     stickToBottom();
-    setInterval(() => { paintHeader(); checkRuns().catch(showError); }, 400);
+    setInterval(() => { paintHeader(); checkRuns().catch(showError); }, 150);
 }
 
 $('composer').addEventListener('submit', event => {
@@ -1231,7 +1322,10 @@ $('chat').addEventListener('change', () => {
     }
     openChat($('chat').value);
 });
-$('model').addEventListener('change', () => { model = $('model').value; });
+$('model').addEventListener('change', () => {
+    model = $('model').value;
+    saveLayout({ model }).catch(showError);
+});
 async function signIn() {
     setStatus('Waiting for Login to ChatGPT in your browser');
     $('menu').hidden = true;
@@ -1294,9 +1388,18 @@ function setDetails(open) {
     paintHeader();
 }
 $('gear').addEventListener('click', () => setDetails($('detail-list').hidden));
+let userMoved = false;
+history.addEventListener('wheel', () => { userMoved = true; }, { passive: true });
+history.addEventListener('touchmove', () => { userMoved = true; }, { passive: true });
+history.addEventListener('pointerdown', event => {
+    if (event.offsetX >= history.clientWidth - 16)
+        userMoved = true;
+});
 history.addEventListener('scroll', () => {
-    if (!painting && !placing)
-        followBottom = nearBottom();
+    if (painting || placing || !userMoved)
+        return;
+    userMoved = false;
+    followBottom = nearBottom();
 });
 document.addEventListener('keydown', event => {
     if (event.key !== 'Escape')
@@ -1346,4 +1449,38 @@ onPlacement(place => {
 });
 onSignedIn(() => location.reload());
 onSignInFailed(message => showError(new Error(String(message || 'ChatGPT login failed.'))));
+watchHoverCursor();
 boot().catch(showError);
+
+function watchHoverCursor() {
+    if (document.documentElement.dataset.os !== 'mac')
+        return;
+    const query = 'button, a, label, summary, select, input, textarea, #resize, .copy, .menu-switch';
+    let last = '';
+    const publish = () => {
+        const zones = [];
+        for (const el of document.querySelectorAll(query)) {
+            const style = getComputedStyle(el);
+            const cursor = style.cursor;
+            if (!cursor || cursor === 'auto' || cursor === 'default')
+                continue;
+            if (style.visibility === 'hidden' || style.display === 'none' || style.pointerEvents === 'none')
+                continue;
+            const rect = el.getBoundingClientRect();
+            if (rect.width < 1 || rect.height < 1)
+                continue;
+            if (rect.bottom < 0 || rect.right < 0 || rect.top > innerHeight || rect.left > innerWidth)
+                continue;
+            zones.push({ x: rect.left, y: rect.top, w: rect.width, h: rect.height, cursor });
+        }
+        const packed = JSON.stringify(zones);
+        if (packed === last)
+            return;
+        last = packed;
+        host.hoverZones(zones).catch(() => {});
+    };
+    publish();
+    setInterval(publish, 100);
+    document.addEventListener('scroll', publish, true);
+    window.addEventListener('resize', publish);
+}

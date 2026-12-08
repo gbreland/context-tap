@@ -44,6 +44,7 @@ export const GUIDED_TEXT = [
     'Do not tell the user to leave Guided mode to get more Run buttons.',
     'Decide from the exit code and the output.',
     'Say when the goal is reached and checked.',
+    'The guided hook stays on the shell that was open when Run was clicked. If a command starts another shell, such as su, sudo -i, bash -l, or ssh, that same group must exit back to the original shell. A new shell cannot report the result.',
 ].join('\n');
 
 function escapePango(text) {
