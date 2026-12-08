@@ -40,11 +40,16 @@
       <div id="account-email"></div>
       <button id="sign-out" type="button">Sign out</button>
     </div>
-    <button id="sign-in" type="button">Sign in</button>
+    <button id="sign-in" type="button" hidden>Sign in</button>
+    <div id="build-label" class="build-label"></div>
   </div>
   <p id="error" hidden></p>
   <div id="gate">
-    <button id="gate-sign" type="button">Sign in</button>
+    <div id="gate-loading" class="loading-line">
+      <span class="thumper" aria-hidden="true"></span>
+      <span>Loading...</span>
+    </div>
+    <button id="gate-sign" type="button" hidden>Sign in</button>
   </div>
   <div id="workspace" hidden>
     <div id="focus-row">

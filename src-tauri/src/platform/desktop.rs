@@ -37,6 +37,10 @@ struct Cache {
     restore: bool,
     #[cfg(windows)]
     app: Option<AppHandle>,
+    #[cfg(windows)]
+    monitor: String,
+    #[cfg(windows)]
+    startup: bool,
 }
 
 pub struct DesktopShell {
@@ -51,38 +55,47 @@ fn placement_path() -> PathBuf {
         .join("placement.json")
 }
 
-fn stored_placement() -> (String, bool) {
+fn stored_placement() -> (String, bool, i32, String) {
     let Ok(text) = std::fs::read_to_string(placement_path()) else {
-        return ("left".into(), true);
+        return ("left".into(), true, 0, String::new());
     };
     let Ok(value) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return ("left".into(), true);
+        return ("left".into(), true, 0, String::new());
     };
     let mode = match value.get("mode").and_then(|item| item.as_str()) {
         Some(mode) => placement_mode(mode),
         None => "left".into(),
     };
     let above = value.get("above").and_then(|item| item.as_bool()).unwrap_or(true);
-    (mode, above)
+    let width = value.get("width").and_then(|item| item.as_i64()).unwrap_or(0).max(0) as i32;
+    let monitor = value.get("monitor").and_then(|item| item.as_str()).unwrap_or("").to_string();
+    (mode, above, width, monitor)
 }
 
-fn store_placement(mode: &str, above: bool) {
+fn store_placement(mode: &str, above: bool, width: i32, monitor: &str) {
     let path = placement_path();
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let _ = std::fs::write(path, serde_json::json!({ "mode": mode, "above": above }).to_string());
+    let _ = std::fs::write(
+        path,
+        serde_json::json!({ "mode": mode, "above": above, "width": width, "monitor": monitor }).to_string(),
+    );
 }
 
 impl DesktopShell {
     pub fn open() -> Self {
-        let (mode, above) = stored_placement();
+        let (mode, above, width, monitor) = stored_placement();
+        #[cfg(not(windows))]
+        let width = if width < 210 { 380 } else { width };
+        #[cfg(not(windows))]
+        let _monitor = monitor;
         Self {
             cache: Arc::new(Mutex::new(Cache {
                 shots: HashMap::new(),
                 mode,
                 above,
-                width: 380,
+                width,
                 last_app: String::new(),
                 #[cfg(windows)]
                 appbar: false,
@@ -102,6 +115,10 @@ impl DesktopShell {
                 restore: false,
                 #[cfg(windows)]
                 app: None,
+                #[cfg(windows)]
+                monitor,
+                #[cfg(windows)]
+                startup: true,
             })),
         }
     }
@@ -159,13 +176,23 @@ impl super::ShellHost for DesktopShell {
             {
                 let docked = cache.mode == "left" || cache.mode == "right";
                 cache.restore = docked && mode == "off";
+                if cache.startup && cache.width <= 0 {
+                    cache.width = window.outer_size().map(|size| size.width as i32).unwrap_or(380);
+                }
             }
             cache.mode = mode.clone();
             cache.above = above;
             cache.width
         };
-        store_placement(&mode, above);
-        apply_placement(window, &self.cache, &mode, above, width)
+        let placed = apply_placement(window, &self.cache, &mode, above, width);
+        #[cfg(windows)]
+        {
+            let mut cache = self.lock();
+            persist(&mut cache);
+        }
+        #[cfg(not(windows))]
+        store_placement(&mode, above, width, "");
+        placed
     }
 
     fn get_placement(&self) -> Result<Placement, String> {
@@ -197,6 +224,8 @@ impl super::ShellHost for DesktopShell {
         let mode = {
             let mut cache = self.lock();
             cache.width = width;
+            #[cfg(windows)]
+            persist(&mut cache);
             cache.mode.clone()
         };
         if mode != "left" && mode != "right" {
@@ -470,6 +499,7 @@ fn apply_placement(window: &WebviewWindow, cache: &Arc<Mutex<Cache>>, mode: &str
     let mode = mode.to_string();
     let cache = Arc::clone(cache);
     if unsafe { GetCurrentThreadId() } == owner {
+        let width = restore_screen(hwnd, &cache, &mode, width);
         return place_hwnd(hwnd, &cache, &mode, above, width);
     }
     let raw = hwnd.0 as isize;
@@ -477,6 +507,7 @@ fn apply_placement(window: &WebviewWindow, cache: &Arc<Mutex<Cache>>, mode: &str
     window
         .run_on_main_thread(move || {
             let hwnd = HWND(raw as *mut std::ffi::c_void);
+            let width = restore_screen(hwnd, &cache, &mode, width);
             let _ = tx.send(place_hwnd(hwnd, &cache, &mode, above, width));
         })
         .map_err(|err| err.to_string())?;
@@ -566,6 +597,7 @@ unsafe fn place_now(
 #[cfg(windows)]
 fn ensure_hook(hwnd: windows::Win32::Foundation::HWND, cache: &Arc<Mutex<Cache>>) {
     use windows::Win32::UI::WindowsAndMessaging::{GetWindowLongPtrW, SetWindowLongPtrW, GWLP_WNDPROC};
+    unsafe { hide_from_taskbar(hwnd); }
     {
         let mut state = cache.lock().unwrap_or_else(|err| err.into_inner());
         if state.hooked {
@@ -580,6 +612,30 @@ fn ensure_hook(hwnd: windows::Win32::Foundation::HWND, cache: &Arc<Mutex<Cache>>
         let _ = PREV_PROC.set(prev);
         SetWindowLongPtrW(hwnd, GWLP_WNDPROC, dock_proc as *const () as isize);
     }
+    flush_frame(hwnd);
+}
+
+#[cfg(windows)]
+fn flush_frame(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::Graphics::Dwm::{
+        DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE, DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND,
+    };
+    unsafe {
+        let corner = DWMWCP_DONOTROUND.0;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_WINDOW_CORNER_PREFERENCE,
+            std::ptr::addr_of!(corner).cast(),
+            std::mem::size_of_val(&corner) as u32,
+        );
+        let color = DWMWA_COLOR_NONE;
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_BORDER_COLOR,
+            std::ptr::addr_of!(color).cast(),
+            std::mem::size_of_val(&color) as u32,
+        );
+    }
 }
 
 #[cfg(windows)]
@@ -591,12 +647,29 @@ unsafe extern "system" fn dock_proc(
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
     use windows::Win32::UI::Shell::ABN_POSCHANGED;
+    use windows::Win32::Foundation::RECT;
     use windows::Win32::UI::WindowsAndMessaging::{
-        WM_DESTROY, WM_EXITSIZEMOVE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCLBUTTONDOWN, WM_NCHITTEST, WM_SHOWWINDOW,
+        IsZoomed, NCCALCSIZE_PARAMS, WM_DESTROY, WM_EXITSIZEMOVE, WM_LBUTTONUP, WM_MOUSEMOVE, WM_NCCALCSIZE,
+        WM_NCLBUTTONDOWN, WM_NCHITTEST, WM_SHOWWINDOW,
     };
     let Some(cache) = BAR_CACHE.get() else {
         return call_prev(hwnd, msg, wparam, lparam);
     };
+    if msg == WM_NCCALCSIZE && unsafe { !IsZoomed(hwnd).as_bool() } {
+        // The shadow frame insets the webview. Keep the client area equal to the window.
+        if wparam.0 == 0 {
+            let rect = lparam.0 as *mut RECT;
+            let full = unsafe { rect.read() };
+            let result = call_prev(hwnd, msg, wparam, lparam);
+            unsafe { rect.write(full) };
+            return result;
+        }
+        let params = lparam.0 as *mut NCCALCSIZE_PARAMS;
+        let full = unsafe { (*params).rgrc[0] };
+        let result = call_prev(hwnd, msg, wparam, lparam);
+        unsafe { (*params).rgrc[0] = full };
+        return result;
+    }
     if msg == WM_NCHITTEST {
         if let Some(hit) = dock_hit(hwnd, lparam, cache) {
             return LRESULT(hit as isize);
@@ -640,7 +713,6 @@ unsafe extern "system" fn dock_proc(
             if let Ok(mut state) = cache.lock() {
                 state.dragging = true;
             }
-            remove_appbar(hwnd, cache);
         } else {
             if let Ok(mut state) = cache.lock() {
                 state.dragging = false;
@@ -718,7 +790,7 @@ fn dock_hit(hwnd: windows::Win32::Foundation::HWND, lparam: windows::Win32::Foun
     }
     let x = (lparam.0 as u32 & 0xFFFF) as i16 as i32;
     let dpi = unsafe { GetDpiForWindow(hwnd) }.max(96);
-    let border = ((16 * dpi) / 96).max(16) as i32;
+    let border = ((5 * dpi) / 96).max(4) as i32;
     if mode == "left" && x >= rect.right - border && x <= rect.right + border {
         Some(11)
     } else if mode == "right" && x <= rect.left + border && x >= rect.left - border {
@@ -755,7 +827,6 @@ fn start_width_drag(hwnd: windows::Win32::Foundation::HWND, cache: &Arc<Mutex<Ca
     use windows::Win32::Foundation::{POINT, RECT};
     use windows::Win32::UI::Input::KeyboardAndMouse::SetCapture;
     use windows::Win32::UI::WindowsAndMessaging::{GetCursorPos, GetWindowRect};
-    remove_appbar(hwnd, cache);
     let mut point = POINT::default();
     let mut rect = RECT::default();
     unsafe {
@@ -837,8 +908,8 @@ fn settle_drag(hwnd: windows::Win32::Foundation::HWND, cache: &Arc<Mutex<Cache>>
         if let Ok(mut state) = cache.lock() {
             state.mode = "off".into();
             state.appbar = false;
+            persist(&mut state);
         }
-        store_placement("off", above);
         unsafe { set_z_order(hwnd, above) };
         emit_placement(cache);
         return;
@@ -848,6 +919,9 @@ fn settle_drag(hwnd: windows::Win32::Foundation::HWND, cache: &Arc<Mutex<Cache>>
         state.width = width;
     }
     let _ = place_hwnd(hwnd, cache, &mode, above, width);
+    if let Ok(mut state) = cache.lock() {
+        persist(&mut state);
+    }
 }
 
 #[cfg(windows)]
@@ -969,9 +1043,33 @@ fn reserve_edge(hwnd: windows::Win32::Foundation::HWND, cache: &Mutex<Cache>, mo
 }
 
 #[cfg(windows)]
+fn appbar_held() -> bool {
+    BAR_CACHE
+        .get()
+        .and_then(|cache| cache.lock().ok())
+        .is_some_and(|state| state.appbar)
+}
+
 fn move_dock(hwnd: windows::Win32::Foundation::HWND, mode: &str, width: i32) -> Result<(), String> {
-    use windows::Win32::UI::WindowsAndMessaging::MoveWindow;
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, MoveWindow};
     let info = monitor_info(hwnd).ok_or("The monitor size is not available.")?;
+    // Keep the reserved work area in place while the window width changes.
+    // rcWork is already inset by that reservation, so a drag must use the monitor edge.
+    if appbar_held() {
+        let mut rect = RECT::default();
+        if unsafe { GetWindowRect(hwnd, std::ptr::addr_of_mut!(rect)) }.is_err() {
+            return Err("The window size is not available.".into());
+        }
+        let span = (info.rcMonitor.right - info.rcMonitor.left).max(210);
+        let width = width.clamp(210, span);
+        let height = (rect.bottom - rect.top).max(1);
+        let x = if mode == "right" { info.rcMonitor.right - width } else { info.rcMonitor.left };
+        unsafe {
+            let _ = MoveWindow(hwnd, x, rect.top, width, height, true);
+        }
+        return Ok(());
+    }
     let span = (info.rcWork.right - info.rcWork.left).max(210);
     let width = width.clamp(210, span);
     let height = (info.rcWork.bottom - info.rcWork.top).max(1);
@@ -1011,6 +1109,168 @@ fn float_window(hwnd: windows::Win32::Foundation::HWND) {
 }
 
 #[cfg(windows)]
+fn persist(cache: &mut Cache) {
+    if cache.hwnd != 0 {
+        let hwnd = windows::Win32::Foundation::HWND(cache.hwnd as *mut std::ffi::c_void);
+        if let Some(name) = monitor_device(hwnd) {
+            cache.monitor = name;
+        }
+    }
+    let width = if cache.width < 100 { 0 } else { cache.width };
+    store_placement(&cache.mode, cache.above, width, &cache.monitor);
+}
+
+#[cfg(windows)]
+fn restore_screen(hwnd: windows::Win32::Foundation::HWND, cache: &Arc<Mutex<Cache>>, mode: &str, width: i32) -> i32 {
+    let (startup, monitor) = {
+        let Ok(mut state) = cache.lock() else { return width };
+        let startup = state.startup;
+        state.startup = false;
+        (startup, state.monitor.clone())
+    };
+    if !startup {
+        return width;
+    }
+    let (max_w, max_h) = screen_limits(hwnd, &monitor);
+    let mut width = if width <= 0 { window_size(hwnd).map(|(w, _)| w).unwrap_or(380) } else { width };
+    width = width.clamp(100, max_w);
+    let height = window_size(hwnd).map(|(_, h)| h).unwrap_or(max_h).clamp(100, max_h);
+    if !monitor.is_empty() {
+        move_onto_monitor(hwnd, &monitor, mode, width, height);
+    } else {
+        fit_startup_window(hwnd, width, height);
+    }
+    if let Ok(mut state) = cache.lock() {
+        state.width = width;
+    }
+    width
+}
+
+#[cfg(windows)]
+fn screen_limits(hwnd: windows::Win32::Foundation::HWND, monitor: &str) -> (i32, i32) {
+    if !monitor.is_empty() {
+        if let Some(rect) = monitor_rect(monitor) {
+            return ((rect.right - rect.left).max(100), (rect.bottom - rect.top).max(100));
+        }
+    }
+    if let Some(info) = monitor_info(hwnd) {
+        return (
+            (info.rcMonitor.right - info.rcMonitor.left).max(100),
+            (info.rcMonitor.bottom - info.rcMonitor.top).max(100),
+        );
+    }
+    (4096, 4096)
+}
+
+#[cfg(windows)]
+fn window_size(hwnd: windows::Win32::Foundation::HWND) -> Option<(i32, i32)> {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::GetWindowRect;
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, std::ptr::addr_of_mut!(rect)) }.is_err() {
+        return None;
+    }
+    Some(((rect.right - rect.left).max(1), (rect.bottom - rect.top).max(1)))
+}
+
+#[cfg(windows)]
+fn fit_startup_window(hwnd: windows::Win32::Foundation::HWND, width: i32, height: i32) {
+    use windows::Win32::Foundation::RECT;
+    use windows::Win32::UI::WindowsAndMessaging::{GetWindowRect, MoveWindow};
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, std::ptr::addr_of_mut!(rect)) }.is_err() {
+        return;
+    }
+    unsafe {
+        let _ = MoveWindow(hwnd, rect.left, rect.top, width, height, false);
+    }
+}
+
+#[cfg(windows)]
+fn move_onto_monitor(hwnd: windows::Win32::Foundation::HWND, device: &str, mode: &str, width: i32, height: i32) {
+    use windows::Win32::UI::WindowsAndMessaging::MoveWindow;
+    let Some(rect) = monitor_rect(device) else { return };
+    let span_w = (rect.right - rect.left).max(100);
+    let span_h = (rect.bottom - rect.top).max(100);
+    let width = width.clamp(100, span_w);
+    let height = height.clamp(100, span_h);
+    let x = if mode == "right" { rect.right - width } else { rect.left };
+    let y = rect.top;
+    unsafe {
+        let _ = MoveWindow(hwnd, x, y, width, height, false);
+    }
+}
+
+#[cfg(windows)]
+fn monitor_device(hwnd: windows::Win32::Foundation::HWND) -> Option<String> {
+    use windows::Win32::Graphics::Gdi::{MonitorFromWindow, MONITOR_DEFAULTTONEAREST};
+    unsafe {
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        monitor_record(monitor).map(|(name, _)| name)
+    }
+}
+
+#[cfg(windows)]
+fn monitor_rect(device: &str) -> Option<windows::Win32::Foundation::RECT> {
+    use windows::Win32::Foundation::LPARAM;
+    use windows::core::BOOL;
+    use windows::Win32::Graphics::Gdi::{EnumDisplayMonitors, HDC, HMONITOR};
+    struct Seek {
+        name: String,
+        rect: Option<windows::Win32::Foundation::RECT>,
+    }
+    unsafe extern "system" fn each(
+        monitor: HMONITOR,
+        _dc: HDC,
+        _rect: *mut windows::Win32::Foundation::RECT,
+        data: LPARAM,
+    ) -> BOOL {
+        let seek = &mut *(data.0 as *mut Seek);
+        if let Some((name, rect)) = monitor_record(monitor) {
+            if name.eq_ignore_ascii_case(&seek.name) {
+                seek.rect = Some(rect);
+                return BOOL(0);
+            }
+        }
+        BOOL(1)
+    }
+    let mut seek = Seek { name: device.to_string(), rect: None };
+    unsafe {
+        let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(std::ptr::addr_of_mut!(seek) as isize));
+    }
+    seek.rect
+}
+
+#[cfg(windows)]
+fn monitor_record(monitor: windows::Win32::Graphics::Gdi::HMONITOR) -> Option<(String, windows::Win32::Foundation::RECT)> {
+    use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITORINFO, MONITORINFOEXW};
+    unsafe {
+        let mut info = MONITORINFOEXW {
+            monitorInfo: MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFOEXW>() as u32,
+                ..Default::default()
+            },
+            szDevice: [0; 32],
+        };
+        let ok = GetMonitorInfoW(monitor, std::ptr::addr_of_mut!(info).cast());
+        if !ok.as_bool() {
+            return None;
+        }
+        let name = utf16_z(&info.szDevice);
+        if name.is_empty() {
+            return None;
+        }
+        Some((name, info.monitorInfo.rcMonitor))
+    }
+}
+
+#[cfg(windows)]
+fn utf16_z(buf: &[u16]) -> String {
+    let end = buf.iter().position(|unit| *unit == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+#[cfg(windows)]
 fn monitor_info(hwnd: windows::Win32::Foundation::HWND) -> Option<windows::Win32::Graphics::Gdi::MONITORINFO> {
     use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
     unsafe {
@@ -1025,6 +1285,29 @@ fn monitor_info(hwnd: windows::Win32::Foundation::HWND) -> Option<windows::Win32
             None
         }
     }
+}
+
+#[cfg(windows)]
+unsafe fn hide_from_taskbar(hwnd: windows::Win32::Foundation::HWND) {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindowLongW, SetWindowLongW, SetWindowPos, GWL_EXSTYLE, SWP_FRAMECHANGED, SWP_NOACTIVATE,
+        SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    };
+    let ex = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+    let next = (ex | WS_EX_TOOLWINDOW.0) & !WS_EX_APPWINDOW.0;
+    if next == ex {
+        return;
+    }
+    SetWindowLongW(hwnd, GWL_EXSTYLE, next as i32);
+    let _ = SetWindowPos(
+        hwnd,
+        None,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+    );
 }
 
 #[cfg(windows)]

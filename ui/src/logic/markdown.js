@@ -146,6 +146,74 @@ function linkMarkup(label, href) {
     return `<a href="${escapePango(href)}">${body}</a>`;
 }
 
+function pushText(spans, text) {
+    if (!text)
+        return;
+    const last = spans[spans.length - 1];
+    if (last && last.type === 'text')
+        last.text += text;
+    else
+        spans.push({type: 'text', text});
+}
+
+function bareUrl(text) {
+    const match = /^https?:\/\/[^\s<>]+/i.exec(text);
+    if (!match)
+        return null;
+    let href = match[0];
+    while (href && /[.,;:!?)"'\]]/.test(href.at(-1))) {
+        if (href.endsWith(')') && (href.match(/\(/g) || []).length >= (href.match(/\)/g) || []).length)
+            break;
+        href = href.slice(0, -1);
+    }
+    if (!href || href.endsWith('://'))
+        return null;
+    return href;
+}
+
+// Split assistant text into plain runs and http(s) or mailto links.
+// A Markdown link keeps its label. A bare address uses the address as the label.
+export function linkSpans(text) {
+    const s = String(text ?? '');
+    const spans = [];
+    let i = 0;
+    while (i < s.length) {
+        if (s[i] === '`') {
+            const end = s.indexOf('`', i + 1);
+            if (end !== -1) {
+                pushText(spans, s.slice(i, end + 1));
+                i = end + 1;
+                continue;
+            }
+        }
+        const rest = s.slice(i);
+        const linked = /^\[([^\]]+)\]\(([^)\s]+)(?:\s+"[^"]*")?\)/.exec(rest);
+        if (linked && /^(https?:|mailto:)/i.test(linked[2])) {
+            spans.push({type: 'link', label: linked[1], href: linked[2]});
+            i += linked[0].length;
+            continue;
+        }
+        const angle = /^<(https?:\/\/[^>\s]+|mailto:[^>\s]+)>/i.exec(rest);
+        if (angle) {
+            spans.push({type: 'link', label: angle[1], href: angle[1]});
+            i += angle[0].length;
+            continue;
+        }
+        const href = (i === 0 || /[\s([{"'“]/.test(s[i - 1])) ? bareUrl(rest) : null;
+        if (href) {
+            spans.push({type: 'link', label: href, href});
+            i += href.length;
+            continue;
+        }
+        let j = i + 1;
+        while (j < s.length && s[j] !== '`' && s[j] !== '[' && s[j] !== '<' && s[j] !== 'h' && s[j] !== 'H')
+            j += 1;
+        pushText(spans, s.slice(i, j));
+        i = j;
+    }
+    return spans;
+}
+
 function listMatch(line) {
     const match = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/.exec(line);
     if (!match)

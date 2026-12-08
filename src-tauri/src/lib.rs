@@ -47,10 +47,6 @@ pub fn run() {
                     mode: "left".into(),
                     above: true,
                 });
-                #[cfg(windows)]
-                if let Ok(size) = window.outer_size() {
-                    let _ = host.set_width(&window, size.width as i32);
-                }
                 let _ = host.set_placement(&window, &place.mode, place.above);
                 #[cfg(target_os = "linux")]
                 platform::stop_edge_resize(&window);

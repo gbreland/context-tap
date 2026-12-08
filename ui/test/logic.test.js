@@ -2,9 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import { ageLabel, elapsedLabel } from '../src/logic/age.js';
+import { isPowerShellHost } from '../src/logic/shell-app.js';
 import { allowFrom, decide, decision, splitFresh } from '../src/logic/context.js';
 import { commandUnits, withEnter } from '../src/logic/insert.js';
-import { isTerminalAction, markdownBlocks } from '../src/logic/markdown.js';
+import { isTerminalAction, linkSpans, markdownBlocks } from '../src/logic/markdown.js';
 import { clientForWindow, parentPid, parseActivePane, parseClients } from '../src/logic/tmux-parse.js';
 import { commandBody, groupExpect, groupName, parseRun } from '../src/logic/guided.js';
 
@@ -36,6 +37,22 @@ test('command groups keep a heredoc together', () => {
     assert.match(units[0], /hello/);
 });
 
+test('assistant text links', () => {
+    const spans = linkSpans('See [the page](https://example.com/a?b=1). Also https://example.com/x.');
+    assert.deepEqual(spans, [
+        {type: 'text', text: 'See '},
+        {type: 'link', label: 'the page', href: 'https://example.com/a?b=1'},
+        {type: 'text', text: '. Also '},
+        {type: 'link', label: 'https://example.com/x', href: 'https://example.com/x'},
+        {type: 'text', text: '.'},
+    ]);
+    const coded = linkSpans('Run `https://example.com` now');
+    assert.equal(coded.length, 1);
+    assert.equal(coded[0].type, 'text');
+    const blocked = linkSpans('[click](javascript:alert(1))');
+    assert.equal(blocked[0].type, 'text');
+});
+
 test('terminal action blocks and guided markers', () => {
     const blocks = markdownBlocks('```bash terminal-action\n# Look\nls\n```');
     assert.equal(isTerminalAction(blocks[0].lang), true);
@@ -53,6 +70,15 @@ test('context allow and fresh terminal text', () => {
     decide(allow, 'screenshot', 'app', 'deny');
     assert.equal(decision(allow, 'screenshot', 'app'), 'deny');
     assert.deepEqual(splitFresh('abc', 'abcdef'), { sent: 'abc', fresh: 'def', changed: true });
+});
+
+test('powershell is a terminal host', () => {
+    assert.equal(isPowerShellHost('Windows PowerShell', ''), true);
+    assert.equal(isPowerShellHost('PowerShell', 'C:\\Users\\me'), true);
+    assert.equal(isPowerShellHost('pwsh.exe', ''), true);
+    assert.equal(isPowerShellHost('Windows Terminal', 'C:\\Users\\me'), true);
+    assert.equal(isPowerShellHost('Notepad', 'notes'), false);
+    assert.equal(isPowerShellHost('Google Chrome', 'PowerShell docs'), false);
 });
 
 test('age label and enter', () => {

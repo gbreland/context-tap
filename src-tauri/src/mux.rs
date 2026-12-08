@@ -22,25 +22,150 @@ struct Pane {
 }
 
 pub fn mux_bin() -> String {
-    if cfg!(windows) && which("psmux") {
-        return "psmux".into();
+    static BIN: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(path) = BIN.get() {
+        return path.clone();
     }
-    "tmux".into()
+    let resolved = resolve_mux_bin();
+    if Path::new(&resolved).is_file() {
+        let _ = BIN.set(resolved.clone());
+    }
+    resolved
 }
 
-fn which(name: &str) -> bool {
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    std::env::split_paths(&path).any(|dir| {
-        let candidate = dir.join(name);
-        candidate.is_file() || dir.join(format!("{name}.exe")).is_file()
-    })
+fn resolve_mux_bin() -> String {
+    if cfg!(windows) {
+        if let Some(path) = find_exe("psmux") {
+            return path;
+        }
+        if let Some(path) = winget_psmux() {
+            return path;
+        }
+    }
+    find_exe("tmux").unwrap_or_else(|| "tmux".into())
+}
+
+#[cfg(windows)]
+fn winget_psmux() -> Option<String> {
+    let local = std::env::var("LOCALAPPDATA").ok()?;
+    let root = Path::new(&local).join("Microsoft").join("WinGet");
+    if let Some(path) = mux_exe_in(&root.join("Links")) {
+        return Some(path);
+    }
+        let packages = root.join("Packages");
+    for entry in fs::read_dir(packages).ok()?.flatten() {
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if !name.starts_with("marlocarlo.psmux") {
+            continue;
+        }
+        if let Some(exe) = nested_mux_exe(&entry.path()) {
+            return Some(exe);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn nested_mux_exe(dir: &Path) -> Option<String> {
+    if let Some(path) = mux_exe_in(dir) {
+        return Some(path);
+    }
+    for entry in fs::read_dir(dir).ok()?.flatten() {
+        let Ok(kind) = entry.file_type() else { continue };
+        if !kind.is_dir() {
+            continue;
+        }
+        if let Some(path) = mux_exe_in(&entry.path()) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn mux_exe_in(dir: &Path) -> Option<String> {
+    for name in ["psmux.exe", "tmux.exe"] {
+        let path = dir.join(name);
+        if path.is_file() {
+            return Some(path.to_string_lossy().into_owned());
+        }
+    }
+    None
+}
+
+fn find_exe(name: &str) -> Option<String> {
+    let process = std::env::var("PATH").unwrap_or_default();
+    if let Some(path) = find_on_path(name, &process) {
+        return Some(path);
+    }
+    #[cfg(windows)]
+    {
+        let user = reg_path(r"HKCU\Environment");
+        let machine = reg_path(r"HKLM\SYSTEM\CurrentControlSet\Control\Session Manager\Environment");
+        if let Some(path) = find_on_path(name, &format!("{machine};{user}")) {
+            return Some(path);
+        }
+    }
+    None
+}
+
+fn find_on_path(name: &str, path: &str) -> Option<String> {
+    for dir in std::env::split_paths(path) {
+        for file in [format!("{name}.exe"), name.to_string()] {
+            let candidate = dir.join(&file);
+            if candidate.is_file() {
+                return Some(candidate.to_string_lossy().into_owned());
+            }
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn reg_path(key: &str) -> String {
+    use windows::core::PCWSTR;
+    use windows::Win32::System::Registry::{
+        RegGetValueW, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ,
+    };
+    let (root, subkey) = if let Some(rest) = key.strip_prefix(r"HKCU\") {
+        (HKEY_CURRENT_USER, rest)
+    } else if let Some(rest) = key.strip_prefix(r"HKLM\") {
+        (HKEY_LOCAL_MACHINE, rest)
+    } else {
+        return String::new();
+    };
+    let subkey: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let value: Vec<u16> = "Path".encode_utf16().chain(std::iter::once(0)).collect();
+    let mut buf = vec![0u16; 32768];
+    let mut bytes = (buf.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            root,
+            PCWSTR(subkey.as_ptr()),
+            PCWSTR(value.as_ptr()),
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    if status.0 != 0 {
+        return String::new();
+    }
+    let chars = (bytes as usize / 2).saturating_sub(1);
+    String::from_utf16_lossy(&buf[..chars.min(buf.len())])
 }
 
 fn run_mux(args: &[String]) -> Result<String, String> {
     let bin = mux_bin();
-    let output = Command::new(&bin)
-        .args(args)
-        .output()
+    let mut cmd = Command::new(&bin);
+    cmd.args(args);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let output = cmd.output()
         .map_err(|_| format!("{bin} is not available."))?;
     if !output.status.success() {
         let err = String::from_utf8_lossy(&output.stderr);
@@ -82,32 +207,78 @@ fn parent_pid_stat(text: &str) -> u32 {
 }
 
 #[cfg(windows)]
+struct ProcInfo {
+    parent: u32,
+    exe: String,
+}
+
+#[cfg(windows)]
 fn windows_parent(pid: u32) -> u32 {
+    proc_info(pid).map(|info| info.parent).unwrap_or(0)
+}
+
+#[cfg(windows)]
+fn proc_info(pid: u32) -> Option<ProcInfo> {
     use std::mem::size_of;
+    use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
     };
     unsafe {
-        let Ok(snap) = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) else {
-            return 0;
-        };
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).ok()?;
         let mut entry = PROCESSENTRY32W {
             dwSize: size_of::<PROCESSENTRY32W>() as u32,
             ..Default::default()
         };
         if Process32FirstW(snap, std::ptr::addr_of_mut!(entry)).is_err() {
-            return 0;
+            let _ = CloseHandle(snap);
+            return None;
         }
-        loop {
+        let found = loop {
             if entry.th32ProcessID == pid {
-                return entry.th32ParentProcessID;
+                break Some(ProcInfo {
+                    parent: entry.th32ParentProcessID,
+                    exe: utf16_text(&entry.szExeFile),
+                });
             }
             if Process32NextW(snap, std::ptr::addr_of_mut!(entry)).is_err() {
-                break;
+                break None;
             }
-        }
+        };
+        let _ = CloseHandle(snap);
+        found
     }
-    0
+}
+
+#[cfg(windows)]
+fn utf16_text(buf: &[u16]) -> String {
+    let end = buf.iter().position(|unit| *unit == 0).unwrap_or(buf.len());
+    String::from_utf16_lossy(&buf[..end])
+}
+
+fn exe_base(name: &str) -> &str {
+    name.rsplit(['\\', '/']).next().unwrap_or(name)
+}
+
+fn is_console_host_exe(name: &str) -> bool {
+    let base = exe_base(name);
+    base.eq_ignore_ascii_case("conhost.exe") || base.eq_ignore_ascii_case("openconsole.exe")
+}
+
+fn is_shell_exe(name: &str) -> bool {
+    let base = exe_base(name);
+    base.eq_ignore_ascii_case("powershell.exe")
+        || base.eq_ignore_ascii_case("pwsh.exe")
+        || base.eq_ignore_ascii_case("cmd.exe")
+}
+
+fn is_terminal_exe(name: &str) -> bool {
+    let base = exe_base(name);
+    base.eq_ignore_ascii_case("windowsterminal.exe") || base.eq_ignore_ascii_case("wt.exe")
+}
+
+fn window_pids_match(window_pids: &[u32], client_ancestors: &[u32]) -> bool {
+    window_pids.iter().any(|pid| *pid > 0 && client_ancestors.contains(pid))
 }
 
 fn ancestors(pid: u32) -> Vec<u32> {
@@ -145,15 +316,57 @@ fn parse_clients(text: &str) -> Vec<Client> {
     clients
 }
 
+fn window_match_pids(window_pid: u32) -> Vec<u32> {
+    let mut pids = vec![window_pid];
+    #[cfg(windows)]
+    {
+        let mut current = window_pid;
+        for _ in 0..3 {
+            let Some(info) = proc_info(current) else { break };
+            if info.parent == 0 || !is_console_host_exe(&info.exe) {
+                break;
+            }
+            pids.push(info.parent);
+            current = info.parent;
+        }
+    }
+    pids
+}
+
+fn shell_window(pid: u32) -> bool {
+    #[cfg(windows)]
+    {
+        let Some(info) = proc_info(pid) else { return false };
+        if is_shell_exe(&info.exe) || is_terminal_exe(&info.exe) {
+            return true;
+        }
+        if is_console_host_exe(&info.exe) {
+            if let Some(parent) = proc_info(info.parent) {
+                return is_shell_exe(&parent.exe) || is_terminal_exe(&parent.exe);
+            }
+        }
+        return false;
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
 fn client_for_window(clients: &[Client], window_pid: u32) -> Option<&Client> {
     if window_pid == 0 {
         return None;
     }
+    let window_pids = window_match_pids(window_pid);
     let matches: Vec<&Client> = clients
         .iter()
-        .filter(|client| ancestors(client.pid).contains(&window_pid))
+        .filter(|client| window_pids_match(&window_pids, &ancestors(client.pid)))
         .collect();
     if matches.is_empty() {
+        if clients.len() == 1 && shell_window(window_pid) {
+            return Some(&clients[0]);
+        }
         return None;
     }
     if matches.len() == 1 {
@@ -415,4 +628,25 @@ pub fn kill_winch(pid: u32) {
         return;
     }
     let _ = Command::new("kill").args(["-WINCH", &pid.to_string()]).status();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_console_host_exe, window_pids_match};
+
+    #[test]
+    fn console_host_names() {
+        assert!(is_console_host_exe("conhost.exe"));
+        assert!(is_console_host_exe(r"C:\Windows\System32\OpenConsole.exe"));
+        assert!(!is_console_host_exe("powershell.exe"));
+        assert!(!is_console_host_exe("WindowsTerminal.exe"));
+    }
+
+    #[test]
+    fn console_window_matches_psmux_client() {
+        let client = [60, 40, 10];
+        assert!(window_pids_match(&[50, 40], &client));
+        assert!(!window_pids_match(&[50], &client));
+        assert!(window_pids_match(&[10], &client));
+    }
 }

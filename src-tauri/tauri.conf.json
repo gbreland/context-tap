@@ -6,8 +6,8 @@
   "build": {
     "frontendDist": "../ui/dist",
     "devUrl": "http://localhost:1420",
-    "beforeDevCommand": "npm --prefix ../ui run dev",
-    "beforeBuildCommand": "npm --prefix ../ui run build"
+    "beforeDevCommand": "npm run --prefix ../ui dev",
+    "beforeBuildCommand": "npm run --prefix ../ui build"
   },
   "app": {
     "windows": [
@@ -15,6 +15,7 @@
         "label": "main",
         "title": "Context Tap",
         "decorations": false,
+        "shadow": false,
         "width": 380,
         "height": 780,
         "x": 0,

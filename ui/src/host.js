@@ -49,9 +49,11 @@ export const host = {
     writeData: (name, text) => invoke('write_data', { name, text }),
     facts: () => invoke('host_facts'),
     mux: () => invoke('mux_name'),
+    buildInfo: () => invoke('build_info'),
     profile: () => invoke('auth_profile'),
     signIn: () => invoke('sign_in'),
     signOut: () => invoke('sign_out'),
     models: () => invoke('list_models'),
     reply: (model, input, cacheKey) => invoke('stream_reply', { model, input, cacheKey }),
+    openUrl: url => invoke('plugin:opener|open_url', { url }),
 };

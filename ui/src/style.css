@@ -1,4 +1,5 @@
 :root {
+  font-size: 13px;
   color-scheme: dark;
   --bg: #1e1e1e;
   --fg: #f6f5f4;
@@ -54,12 +55,20 @@ button, select, textarea {
   color: inherit;
 }
 
+button, select, label, summary, a, input[type="checkbox"] {
+  cursor: pointer;
+}
+
+button:disabled, select:disabled {
+  cursor: default;
+}
+
 #resize {
   position: fixed;
   top: 0;
   bottom: 0;
   z-index: 30;
-  width: 16px;
+  width: 4px;
 }
 
 #resize.left { right: 0; cursor: e-resize; }
@@ -124,6 +133,7 @@ button, select, textarea {
 }
 
 .style-row, .dock-row { display: flex; justify-content: center; gap: 12px; }
+.build-label { color: var(--dim); font-size: 0.75rem; text-align: center; }
 
 .style-circle {
   width: 28px;
@@ -226,6 +236,62 @@ button, select, textarea {
   flex: 1;
   display: grid;
   place-items: center;
+}
+
+.loading-line {
+  position: relative;
+  display: grid;
+  place-items: center;
+  min-width: 10.8rem;
+  min-height: 8.4rem;
+  color: var(--fg);
+}
+
+.loading-line > :not(.thumper),
+.thinking-line > :not(.thumper) {
+  position: relative;
+  z-index: 1;
+}
+
+.thinking-line {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: 100%;
+  min-height: 5.2rem;
+  margin: 4px 0;
+  color: var(--fg);
+}
+
+.thinking-line .thumper {
+  width: 4.8rem;
+  height: 4.8rem;
+  border-radius: 50%;
+  animation-name: throb;
+}
+
+@keyframes throb {
+  0%, 100% { transform: translate(-50%, -50%) scale(0.74); opacity: 0.26; }
+  50% { transform: translate(-50%, -50%) scale(1); opacity: 0.55; }
+}
+
+/* Placeholder thumper. Replace the animation later. */
+.thumper {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  z-index: 0;
+  width: 8.4rem;
+  height: 8.4rem;
+  border-radius: 50%;
+  background: var(--accent);
+  pointer-events: none;
+  animation: thump 2.6s ease-in-out infinite;
+}
+
+@keyframes thump {
+  0%, 100% { transform: translate(-50%, -50%) scale(0.9); opacity: 0.32; }
+  50% { transform: translate(-50%, -50%) scale(1); opacity: 0.5; }
 }
 
 .context-card { flex: 1; min-width: 0; }
@@ -362,6 +428,8 @@ button, select, textarea {
   overflow-x: hidden;
   overflow-y: auto;
   padding: 8px 12px;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--fg) 45%, transparent) transparent;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -371,6 +439,25 @@ button, select, textarea {
   background: var(--user);
   border-radius: 12px;
   padding: 8px;
+  width: calc(100% + 12px);
+  margin-right: -12px;
+}
+
+.user-message > .prompt-head > .copy {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 16px;
+  flex: 0 0 26px;
+  margin: 0 -8px 0 auto;
+  padding: 0;
+  border-radius: 0;
+}
+
+.user-message > .prompt-head > .copy svg {
+  width: 14px;
+  height: 14px;
 }
 
 .assistant-message { padding: 4px 2px; }
@@ -389,6 +476,12 @@ button, select, textarea {
   max-width: 100%;
 }
 .prompt-body, .md { line-height: 1.4; }
+.md a {
+  color: var(--accent);
+  overflow-wrap: anywhere;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
 .prompt-body { color: #99c1f1; }
 html[data-scheme="light"] .prompt-body { color: var(--accent); }
 .cache-chip.good { color: var(--ok); }
@@ -405,8 +498,10 @@ html[data-scheme="light"] .prompt-body { color: var(--accent); }
   color: var(--ok);
   font-size: 1rem;
 }
-.copy { margin-left: auto; }
+.copy { margin-left: auto; cursor: pointer; }
 .copy svg, .play svg { width: 16px; height: 16px; fill: currentColor; }
+.copy.copied { color: var(--accent); }
+.copy.copied svg { fill: none; }
 
 .md-code, .command-shell {
   background: rgba(246, 245, 244, 0.08);
@@ -414,14 +509,79 @@ html[data-scheme="light"] .prompt-body { color: var(--accent); }
 }
 
 .md-code {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+}
+
+.md-code pre {
+  margin: 0;
   padding: 8px;
   overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font-family: ui-monospace, monospace;
+}
+
+.md-code > .copy,
+.command-shell > .copy {
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: auto;
+  z-index: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  color: var(--fg);
+  opacity: 0.4;
+}
+
+.md-code > .copy svg,
+.command-shell > .copy svg {
+  width: 14px;
+  height: 14px;
+}
+
+.md-code > .copy:hover,
+.md-code > .copy.copied,
+.command-shell > .copy:hover,
+.command-shell > .copy.copied {
+  opacity: 0.85;
 }
 
 .command-shell {
   position: relative;
   font-family: monospace;
+  max-width: none;
+  width: calc(100% + 14px);
+  margin-top: 12px;
+  margin-right: -14px;
+  min-height: 44px;
 }
+
+.command-shell > .copy,
+.command-shell > .copy:hover,
+.command-shell > .copy.copied {
+  width: 26px;
+  height: 24px;
+  padding-top: 6px;
+  align-items: flex-start;
+  background: var(--accent);
+  color: var(--accent-fg);
+  opacity: 1;
+  border-radius: 0 8px 0 0;
+}
+
+.command-shell:has(.play.done-ok) > .copy { background: #1b4332; }
+.command-shell:has(.play.done-bad) > .copy { background: #6b1d1d; }
 
 .command-shell + .command-shell {
   margin-top: 6px;
@@ -429,7 +589,7 @@ html[data-scheme="light"] .prompt-body { color: var(--accent); }
 
 .command-shell pre {
   margin: 0;
-  padding: 8px 40px 8px 8px;
+  padding: 8px 32px 8px 8px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
@@ -442,8 +602,8 @@ html[data-scheme="light"] .prompt-body { color: var(--accent); }
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  padding: 0;
+  width: 26px;
+  padding: 24px 0 0;
   border: none;
   color: var(--accent-fg);
   background: var(--accent);
@@ -465,7 +625,7 @@ html[data-scheme="light"] .prompt-body { color: var(--accent); }
 .shell {
   display: flex;
   align-items: stretch;
-  margin: 0 12px 8px;
+  margin: 0 8px 8px 12px;
   border-radius: 12px;
   overflow: hidden;
   background: color-mix(in srgb, var(--accent) 16%, var(--card));
@@ -473,19 +633,45 @@ html[data-scheme="light"] .prompt-body { color: var(--accent); }
 
 textarea {
   flex: 1;
+  min-width: 0;
   resize: none;
   border: none;
   background: transparent;
   color: inherit;
   padding: 8px;
   min-height: 2.6rem;
+  line-height: 1.4;
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--fg) 45%, transparent) transparent;
+}
+
+#history::-webkit-scrollbar,
+#prompt::-webkit-scrollbar {
+  width: 8px;
+}
+
+#history::-webkit-scrollbar-thumb,
+#prompt::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--fg) 45%, transparent);
+  border-radius: 4px;
 }
 
 #send, #gear {
-  width: 36px;
+  width: 26px;
+  min-width: 26px;
+  max-width: 26px;
+  flex: 0 0 26px;
+  padding: 0;
   border: none;
   color: var(--accent-fg);
   background: var(--accent);
+}
+
+#send {
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 #gear { background: color-mix(in srgb, var(--accent) 48%, var(--card)); }
@@ -619,5 +805,5 @@ textarea {
   margin-right: auto;
 }
 
-#gear { width: 30px; border-radius: 0; }
+#gear { border-radius: 0; }
 #gear.on { background: color-mix(in srgb, var(--accent) 70%, var(--card)); }

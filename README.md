@@ -69,6 +69,15 @@ winget install --id Git.Git -e; winget install --id OpenJS.NodeJS.LTS -e; winget
 
 Install the Microsoft C++ Build Tools with the **Desktop development with C++** workload, including MSVC and a Windows SDK. Accept the default MSVC Rust toolchain when setting up Rustup. See the [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows) for setup details. Microsoft Edge WebView2 Runtime is also required; it is normally already present on Windows 11.
 
+This branch needs **rustc 1.92 or newer**. Tauri 2.13 does not compile with an older compiler. `winget install` does not upgrade a Rust toolchain that is already installed. Update the stable toolchain, then check the version:
+
+```powershell
+rustup update stable
+rustc --version
+```
+
+The version line must show 1.92 or newer, and the host must be `x86_64-pc-windows-msvc`.
+
 For terminal integration, install psmux, the native Windows tmux-compatible multiplexer:
 
 ```powershell
@@ -103,35 +112,32 @@ All subsequent commands assume the repository root is the current directory (the
 
 Node.js and Cargo are build-time tools, not requirements for running the compiled application.
 
+### Scripts
+
+Close the running application before a build. Run these from the repository root. Each script moves to the repository root from its own path, then stops when a step fails.
+
+| Script | Result |
+|---|---|
+| `.\scripts\windows\build-run.ps1` | Debug build, then start `src-tauri\target\debug\context-tap.exe` |
+| `.\scripts\windows\build-release.ps1` | Optimized executable at `src-tauri\target\release\context-tap.exe` |
+| `.\scripts\windows\build-installer.ps1` | Windows NSIS installer under `src-tauri\target\release\bundle\nsis\` |
+| `.\scripts\windows\test.ps1` | UI tests and Rust tests |
+
+`build-installer.ps1` produces a setup program. The setup program is not code-signed. `build-release.ps1` produces the executable only.
+
 ### Update and rebuild
 
 Close the running application before rebuilding. From the repository root:
 
 ```powershell
-git pull --ff-only && npm --prefix ui install && npm --prefix ui run build && cargo run --manifest-path src-tauri/Cargo.toml
+git pull --ff-only && npm --prefix ui install && .\scripts\windows\build-run.ps1
 ```
 
 If frontend dependencies have not changed, the install step can be skipped:
 
 ```powershell
-npm --prefix ui run build && cargo run --manifest-path src-tauri/Cargo.toml
+.\scripts\windows\build-run.ps1
 ```
-
-### Tests and release build
-
-Run the frontend and Rust tests:
-
-```powershell
-npm --prefix ui test && npm --prefix ui run build && cargo test --manifest-path src-tauri/Cargo.toml
-```
-
-Build an optimized executable:
-
-```powershell
-npm --prefix ui run build && cargo build --release --manifest-path src-tauri/Cargo.toml
-```
-
-With Cargo's default target directory, the executable is `src-tauri/target/release/context-tap.exe`. This builds the executable, not a Windows installer.
 
 ### Troubleshooting
 
@@ -139,6 +145,7 @@ With Cargo's default target directory, the executable is `src-tauri/target/relea
 - **npm.ps1 is blocked:** Use `npm.cmd` instead of `npm`, without changing your execution policy.
 - **cargo or tmux is not recognized:** Verify installation and refresh PATH or restart the terminal host.
 - **Rust linker errors:** Verify the Visual C++ build workload and Windows SDK are installed, and that Rust uses the MSVC toolchain.
+- **rustc is too old:** An error such as `rustc 1.91.1 is not supported` and `requires rustc 1.92` means the toolchain is below 1.92. Run `rustup update stable`, open a new terminal, and build again.
 - **Terminal integration:** Start a test session with `tmux new-session -s test`. Restart Context Tap if it was launched before psmux was installed.
 - **Desktop space remains reserved after Context Tap exits:** If the application is no longer running but the desktop work area remains reduced, restarting Windows Explorer can restore it. This temporarily interrupts the desktop and taskbar:
 

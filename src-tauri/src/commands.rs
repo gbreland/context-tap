@@ -156,6 +156,11 @@ fn mux_name() -> String {
 }
 
 #[tauri::command]
+fn build_info() -> String {
+    format!("{} ({})", env!("CARGO_PKG_VERSION"), env!("CONTEXT_TAP_BUILD"))
+}
+
+#[tauri::command]
 fn auth_profile(state: State<AppState>) -> crate::auth::Profile {
     auth(&state).profile()
 }
@@ -246,6 +251,7 @@ pub fn handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sy
         write_data,
         host_facts,
         mux_name,
+        build_info,
         auth_profile,
         sign_in,
         sign_out,

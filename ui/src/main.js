@@ -1,6 +1,7 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ageLabel, elapsedLabel } from './logic/age.js';
 import { allowFrom, decision, decide } from './logic/context.js';
+import { isPowerShellHost } from './logic/shell-app.js';
 import { chatTitle, emptyIndex, normalizeIndex, upsertChat } from './logic/chats.js';
 import {
     BASH_HELPER, FISH_HELPER, commandBody, commandOutput, consoleDone, consoleStart,
@@ -8,10 +9,11 @@ import {
 } from './logic/guided.js';
 import { GUIDED_TEXT, TERMINAL_ACTION_TEXT } from './logic/markdown.js';
 import { commandUnits, withEnter } from './logic/insert.js';
-import { isShellLang, isTerminalAction, markdownBlocks } from './logic/markdown.js';
+import { isShellLang, isTerminalAction, linkSpans, markdownBlocks } from './logic/markdown.js';
 import { ASSISTANT_ID, host, onDelta, onFocus, onPlacement, onSignInFailed, onSignedIn } from './host.js';
 
 const POLICY = 'Give only the next step, then wait. Do not give a full lecture or the later steps. You can read application context. You cannot directly control apps or send anything to them automatically. A command or action can be suggested to the user and they will be able to click on the action to send it to the application.';
+const SHELL_HINT = 'Turn on psmux for better app integration';
 
 const RUN_RULE = 'When a terminal is connected, every command the user can run goes in one fenced block that starts with ```bash terminal-action. Inline code does not make a Run button. A sample or an example they asked to run uses that fence. A blank line starts another Run button. The app shows Run All for more than one command.';
 
@@ -39,6 +41,7 @@ let streamFrame = 0;
 let placeFrame = 0;
 let cacheKey = '';
 let signedIn = false;
+let sessionReady = false;
 let profile = { name: '', email: '' };
 let dockMode = 'left';
 let submitCtrl = false;
@@ -141,11 +144,12 @@ function sentView(message) {
     if (!Number.isFinite(message?.sentAt))
         return null;
     const when = new Date(message.sentAt);
-    const clock = when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+    const clock = when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' }).replace(/\s+/g, '\u00A0');
     const day = when.toLocaleDateString();
     const today = new Date().toLocaleDateString();
     const yesterday = new Date(Date.now() - 86400000).toLocaleDateString();
-    const short = day === today ? `Today ${clock}` : day === yesterday ? `Yesterday ${clock}` : `${day} ${clock}`;
+    const label = day === today ? 'Today' : day === yesterday ? 'Yesterday' : day;
+    const short = `${label} ${clock}`;
     return { short, full: `${day} ${clock}` };
 }
 
@@ -274,8 +278,13 @@ function paintHeader() {
             shot.src = `data:image/png;base64,${image.pngBase64}`;
         }
     }
-    $('workspace').hidden = !signedIn;
-    $('gate').hidden = signedIn;
+    const showWorkspace = $('workspace').hidden && sessionReady && signedIn;
+    $('workspace').hidden = !sessionReady || !signedIn;
+    if (showWorkspace)
+        fitPrompt();
+    $('gate').hidden = sessionReady && signedIn;
+    $('gate-loading').hidden = sessionReady;
+    $('gate-sign').hidden = !sessionReady || signedIn;
     for (const id of ['dock-left', 'dock-off', 'dock-right'])
         $(id).classList.toggle('on', id === `dock-${dockMode === 'off' ? 'off' : dockMode}`);
     syncRunButtons();
@@ -440,19 +449,45 @@ function playIcon() {
     return svg;
 }
 
-async function copyImage(url) {
+function checkIcon() {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+    path.setAttribute('d', 'M3 8.5 6.5 12 13 4');
+    path.setAttribute('fill', 'none');
+    path.setAttribute('stroke', 'currentColor');
+    path.setAttribute('stroke-width', '1.8');
+    svg.append(path);
+    return svg;
+}
+
+function flashCopy(button) {
+    if (!button)
+        return;
+    button.classList.add('copied');
+    button.replaceChildren(checkIcon());
+    clearTimeout(button._copied);
+    button._copied = setTimeout(() => {
+        button.classList.remove('copied');
+        button.replaceChildren(copyIcon());
+    }, 5000);
+}
+
+async function copyImage(url, button) {
     try {
         const response = await fetch(url);
         const blob = await response.blob();
         await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })]);
+        flashCopy(button);
     } catch (error) {
         showError(error);
     }
 }
 
-async function copyText(text) {
+async function copyText(text, button) {
     try {
         await navigator.clipboard.writeText(text);
+        flashCopy(button);
     } catch (error) {
         showError(error);
     }
@@ -505,7 +540,7 @@ function renderMessage(message) {
         copy.className = 'copy';
         copy.title = 'Copy';
         copy.append(copyIcon());
-        copy.addEventListener('click', () => copyText(promptCopyText(message)));
+        copy.addEventListener('click', () => copyText(promptCopyText(message), copy));
         head.append(copy);
         block.append(head);
         if (statsFor === message)
@@ -518,9 +553,6 @@ function renderMessage(message) {
     }
     const head = document.createElement('div');
     head.className = 'ai-head';
-    const label = document.createElement('strong');
-    label.textContent = 'AI';
-    head.append(label);
     if (Number.isFinite(message.elapsedMs)) {
         const time = document.createElement('span');
         time.textContent = elapsedLabel(message.elapsedMs);
@@ -531,11 +563,17 @@ function renderMessage(message) {
         out.textContent = `Out ${detailCount(message.outputTokens)}`;
         head.append(out);
     }
-    block.append(head);
+    if (head.childNodes.length)
+        block.append(head);
     if (!message.text) {
         const wait = document.createElement('div');
-        wait.className = 'md';
-        wait.textContent = '…';
+        wait.className = 'md thinking-line';
+        const mark = document.createElement('span');
+        mark.className = 'thumper';
+        mark.setAttribute('aria-hidden', 'true');
+        const label = document.createElement('span');
+        label.textContent = 'Thinking';
+        wait.append(mark, label);
         block.append(wait);
         return block;
     }
@@ -546,33 +584,50 @@ function renderMessage(message) {
         }
         const line = document.createElement('div');
         line.className = 'md';
-        line.textContent = part.text || (part.type === 'rule' ? '—' : '');
+        fillLinks(line, part.text || (part.type === 'rule' ? '—' : ''));
         block.append(line);
     }
     return block;
 }
 
-function codeCard(part) {
-    const wrap = document.createElement('div');
-    const commands = isTerminalAction(part.lang) || isShellLang(part.lang);
-    const head = document.createElement('div');
-    head.className = 'code-head';
-    const label = document.createElement('strong');
-    label.textContent = commands ? 'Command' : 'Code';
-    head.append(label);
+function fillLinks(node, text) {
+    for (const span of linkSpans(text)) {
+        if (span.type !== 'link') {
+            node.append(document.createTextNode(span.text));
+            continue;
+        }
+        const link = document.createElement('a');
+        link.href = span.href;
+        link.textContent = span.label;
+        link.title = span.href;
+        link.addEventListener('click', event => {
+            event.preventDefault();
+            host.openUrl(span.href).catch(showError);
+        });
+        node.append(link);
+    }
+}
+
+function copyButton(text) {
     const copy = document.createElement('button');
     copy.type = 'button';
     copy.className = 'copy';
     copy.title = 'Copy';
     copy.append(copyIcon());
-    copy.addEventListener('click', () => copyText(part.text));
-    head.append(copy);
-    wrap.append(head);
+    copy.addEventListener('click', () => copyText(text, copy));
+    return copy;
+}
+
+function codeCard(part) {
+    const wrap = document.createElement('div');
+    const commands = isTerminalAction(part.lang) || isShellLang(part.lang);
     if (!commands) {
+        const card = document.createElement('div');
+        card.className = 'md-code';
         const pre = document.createElement('pre');
-        pre.className = 'md-code';
         pre.textContent = part.text;
-        wrap.append(pre);
+        card.append(pre, copyButton(part.text));
+        wrap.append(card);
         return wrap;
     }
     const units = commandUnits(part.text);
@@ -588,7 +643,7 @@ function codeCard(part) {
         play.dataset.unit = unit;
         play.append(playIcon());
         play.addEventListener('click', () => runCommand(unit, mode === 'guided'));
-        shell.append(body, play);
+        shell.append(body, copyButton(commandBody(unit)), play);
         wrap.append(shell);
     }
     if (units.length > 1 && terminalOn()) {
@@ -840,7 +895,20 @@ async function refreshContext() {
         shots.set(working.appId, shot);
         shotAt.set(working.appId, shot.timestampUs);
     }
+    noteShellHint();
     paintHeader();
+}
+
+function noteShellHint() {
+    const linked = terminal?.kind === 'terminal';
+    const shell = isPowerShellHost(working.name || working.appId, working.title);
+    if (!linked && shell) {
+        if (!errorBox.textContent || errorBox.textContent === SHELL_HINT)
+            showError(SHELL_HINT);
+        return;
+    }
+    if (errorBox.textContent === SHELL_HINT)
+        showError('');
 }
 
 async function onFocusChange(event) {
@@ -923,8 +991,10 @@ async function sendMessage(text, extra = {}) {
     followBottom = true;
     $('send').disabled = true;
     showError('');
-    if (!extra.keep)
+    if (!extra.keep) {
         $('prompt').value = '';
+        fitPrompt();
+    }
     const sentAt = Date.now();
     const user = { role: 'user', text: body, sentAt, summary: extra.summary || '', kind: extra.kind || '' };
     messages.push(user);
@@ -971,8 +1041,10 @@ async function sendMessage(text, extra = {}) {
         messages.pop();
         messages.pop();
         render();
-        if (!extra.keep)
+        if (!extra.keep) {
             $('prompt').value = body;
+            fitPrompt();
+        }
         showError(error);
         return false;
     } finally {
@@ -1022,8 +1094,8 @@ function applyScheme(next) {
 }
 
 function showAccount() {
-    $('account-button').hidden = !signedIn;
-    $('sign-in').hidden = signedIn;
+    $('account-button').hidden = !sessionReady || !signedIn;
+    $('sign-in').hidden = !sessionReady || signedIn;
     $('account-button').textContent = profile.name || 'Signed in';
     $('account-name').textContent = profile.name || 'Signed in';
     $('account-email').textContent = profile.email || '';
@@ -1041,6 +1113,7 @@ async function applyDock(next) {
 }
 
 async function boot() {
+    host.buildInfo().then(text => { $('build-label').textContent = text; }).catch(() => {});
     allow = allowFrom(await loadJson('context-allow.json', null));
     const layout = await loadJson('layout.json', {});
     mode = layout.mode === 'guided' ? 'guided' : 'standard';
@@ -1057,8 +1130,14 @@ async function boot() {
         })).filter(chat => chat?.id);
     }
     openChat(chats.openId || chats.chats[0]?.id || '');
-    profile = await host.profile();
+    try {
+        profile = await host.profile();
+    } catch (error) {
+        showError(error);
+        profile = { name: '', email: '' };
+    }
     signedIn = Boolean(profile.signedIn);
+    sessionReady = true;
     showAccount();
     if (signedIn) {
         const models = await host.models().catch(error => {
@@ -1091,6 +1170,35 @@ $('composer').addEventListener('submit', event => {
     event.preventDefault();
     sendMessage($('prompt').value);
 });
+function fitPrompt() {
+    const box = $('prompt');
+    if (!box || $('workspace').hidden)
+        return;
+    if (!box.dataset.base) {
+        const saved = box.value;
+        box.value = '';
+        box.style.height = '';
+        const base = box.offsetHeight;
+        box.value = saved;
+        if (base < 8)
+            return;
+        box.dataset.base = String(base);
+    }
+    const base = Number(box.dataset.base);
+    const limit = base * 5;
+    box.style.height = 'auto';
+    const next = Math.min(Math.max(box.scrollHeight, base), limit);
+    box.style.height = `${next}px`;
+}
+
+$('prompt').addEventListener('input', fitPrompt);
+new ResizeObserver(entries => {
+    const width = Math.round(entries[0].contentRect.width);
+    if (width === Number($('composer').dataset.width || 0))
+        return;
+    $('composer').dataset.width = String(width);
+    fitPrompt();
+}).observe($('composer'));
 $('prompt').addEventListener('keydown', event => {
     if (event.key !== 'Enter' && event.code !== 'NumpadEnter')
         return;
@@ -1208,10 +1316,10 @@ $('detail-list').addEventListener('click', event => {
     const row = button.closest('.ctx-row');
     const image = row.querySelector('img');
     if (image?.src) {
-        copyImage(image.src);
+        copyImage(image.src, button);
         return;
     }
-    copyText(row.querySelector('.ctx-body')?.textContent || '');
+    copyText(row.querySelector('.ctx-body')?.textContent || '', button);
 });
 $('ctx-host').addEventListener('change', () => storeAllow('host', null, $('ctx-host').checked).catch(showError));
 $('ctx-packages').addEventListener('change', () => storeAllow('packages', null, $('ctx-packages').checked).catch(showError));
