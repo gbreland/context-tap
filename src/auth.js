@@ -47,6 +47,28 @@ const SUCCESS_PAGE = `<!DOCTYPE html>
 </body>
 </html>`;
 
+function hostTrustPath() {
+    // Homebrew GnuTLS reads /opt/homebrew/etc/gnutls/cert.pem. A Mac
+    // prefix does not provide that file, so the system trust store is empty.
+    if (!GLib.file_test('/System/Library/CoreServices', GLib.FileTest.IS_DIR))
+        return '';
+    const path = '/etc/ssl/cert.pem';
+    if (!GLib.file_test(path, GLib.FileTest.IS_REGULAR))
+        return '';
+    return path;
+}
+
+function useHostTrust(session) {
+    const path = hostTrustPath();
+    if (!path)
+        return;
+    try {
+        session.tls_database = Gio.TlsFileDatabase.new(path);
+    } catch {
+        /* The system trust store remains in use. */
+    }
+}
+
 function dataDir() {
     const dir = GLib.build_filenamev([GLib.get_user_data_dir(), 'context-tap']);
     GLib.mkdir_with_parents(dir, 0o700);
@@ -345,6 +367,7 @@ function profileName(claims) {
 export class ChatGpt {
     constructor() {
         this.session = new Soup.Session();
+        useHostTrust(this.session);
         this.auth = loadSession();
     }
 

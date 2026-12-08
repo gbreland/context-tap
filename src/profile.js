@@ -8,15 +8,28 @@ function run(argv) {
                 argv,
                 Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_SILENCE);
             proc.communicate_utf8_async(null, null, (src, res) => {
+                let text = '';
+                let ok = false;
                 try {
                     const [, stdout] = src.communicate_utf8_finish(res);
-                    resolve({text: stdout ?? '', ok: src.get_successful()});
+                    text = stdout ?? '';
+                    ok = src.get_successful();
                 } catch {
-                    resolve({text: '', ok: false});
+                    text = '';
+                    ok = false;
                 }
+                // Resolve on a later main-loop turn. A direct resolve from this
+                // callback does not resume async/await on the macOS main loop.
+                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 0, () => {
+                    resolve({text, ok});
+                    return GLib.SOURCE_REMOVE;
+                });
             });
         } catch {
-            resolve({text: '', ok: false});
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 0, () => {
+                resolve({text: '', ok: false});
+                return GLib.SOURCE_REMOVE;
+            });
         }
     });
 }
@@ -298,17 +311,66 @@ export function saveStanding(text) {
     stream.close(null);
 }
 
+function bytesText(value) {
+    const bytes = Number(String(value ?? '').trim());
+    if (!Number.isFinite(bytes) || bytes <= 0)
+        return '';
+    const gib = bytes / (1024 ** 3);
+    return `${gib >= 10 ? gib.toFixed(0) : gib.toFixed(1)} GiB`;
+}
+
+async function darwinProfile(kernel, arch) {
+    const [product, model, cpu, count, mem, swap, gpu, packageRun] = await Promise.all([
+        run(['sw_vers']),
+        run(['sysctl', '-n', 'hw.model']),
+        run(['sysctl', '-n', 'machdep.cpu.brand_string']),
+        run(['sysctl', '-n', 'hw.ncpu']),
+        run(['sysctl', '-n', 'hw.memsize']),
+        run(['sysctl', '-n', 'vm.swapusage']),
+        run(['system_profiler', '-detailLevel', 'mini', 'SPDisplaysDataType']),
+        run(['pkgutil', '--pkgs']),
+    ]);
+    const names = packageRun.text.split('\n').map(line => line.trim()).filter(Boolean).sort();
+    const memText = bytesText(mem.text) || 'unknown';
+    return {
+        host: [
+            product.text.trim(),
+            `Model: ${model.text.trim() || 'unknown'}`,
+            `Kernel: ${kernel}`,
+            `Architecture: ${arch}`,
+            `CPU: ${cpu.text.trim() || 'unknown'}`,
+            `Processors: ${count.text.trim() || 'unknown'}`,
+            `Memory: ${memText}`,
+        ].join('\n'),
+        packages: names.slice(0, 400).join('\n'),
+        packageCount: names.length,
+        capped: names.length > 400,
+        packageSource: 'pkgutil --pkgs',
+        graphics: [
+            'Graphics drivers:',
+            '# GPU and displays',
+            capLines(gpu.text, 60) || 'GPU check failed.',
+            '# Swap',
+            capLines(swap.text, 20) || 'Swap check failed.',
+        ].join('\n'),
+    };
+}
+
 export async function hostProfile() {
-    const osRelease = readFile('/etc/os-release');
-    const [kernelRun, archRun, rpmRun, packageRun, graphics] = await Promise.all([
+    const [kernelRun, archRun] = await Promise.all([
         run(['uname', '-srm']),
         run(['uname', '-m']),
+    ]);
+    const kernel = kernelRun.text.trim();
+    const arch = archRun.text.trim();
+    if (kernel.startsWith('Darwin'))
+        return darwinProfile(kernel, arch);
+    const osRelease = readFile('/etc/os-release');
+    const [rpmRun, packageRun, graphics] = await Promise.all([
         run(['rpm', '-qa', '--last']),
         run(['dnf', 'repoquery', '--userinstalled', '--qf', '%{name}']),
         graphicsReport().catch(() => 'Graphics drivers:\nGraphics check failed.'),
     ]);
-    const kernel = kernelRun.text.trim();
-    const arch = archRun.text.trim();
     const lastRpm = rpmRun.text.split('\n').find(line => line.trim()) ?? '';
     const names = packageRun.text.split('\n').map(line => line.trim()).filter(Boolean);
     const capped = names.length > 400;
@@ -322,6 +384,7 @@ export async function hostProfile() {
         packages: names.slice(0, 400).join('\n'),
         packageCount: names.length,
         capped,
+        packageSource: 'dnf repoquery --userinstalled',
         graphics,
     };
 }

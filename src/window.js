@@ -355,9 +355,10 @@ export function openWindow(application, services) {
         packageInfo = result.packages ?? '';
         graphicsInfo = result.graphics ?? '';
         const count = result.packageCount ?? 0;
+        const source = result.packageSource || 'dnf repoquery --userinstalled';
         packageNote = result.capped
-            ? `Source: dnf repoquery --userinstalled. First 400 of ${count} names.`
-            : `Source: dnf repoquery --userinstalled. ${count} names.`;
+            ? `Source: ${source}. First 400 of ${count} names.`
+            : `Source: ${source}. ${count} names.`;
         factsReady = true;
         revealContext(true);
         refreshContext();
