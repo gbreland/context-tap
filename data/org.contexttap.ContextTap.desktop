@@ -1,7 +1,7 @@
 [Desktop Entry]
 Name=Context Tap
 Comment=Desktop assistant for the foreground application
-Exec=gjs -m /home/gbreland/Projects/TermAI/context-tap/src/main.js
+Exec=context-tap
 Icon=org.contexttap.ContextTap
 Terminal=false
 Type=Application

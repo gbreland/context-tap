@@ -18,4 +18,19 @@ if [ "${1:-}" = "--autostart" ]; then
   esac
 fi
 
-exec gjs -m "$root/src/main.js" "$@"
+# Installed copy first. In a repo checkout, use the newest Tauri build.
+app="$root/libexec/context-tap"
+if [ ! -x "$app" ]; then
+  release="$root/src-tauri/target/release/context-tap"
+  debug="$root/src-tauri/target/debug/context-tap"
+  app=$release
+  if [ -x "$debug" ] && { [ ! -x "$release" ] || [ "$debug" -nt "$release" ]; }; then
+    app=$debug
+  fi
+fi
+if [ ! -x "$app" ]; then
+  echo "Context Tap is not built. Run: bash scripts/linux/build-release.sh" >&2
+  exit 1
+fi
+
+exec "$app" "$@"

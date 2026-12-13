@@ -280,7 +280,37 @@ Configure your Git commit name and email separately using `git config --global u
 
 ## Linux / GNOME installation
 
-Context Tap has two parts: the app and a GNOME Shell extension. The extension docks the window, keeps it on top, and reads window focus. Run `shell/install.sh` in one of three modes based on how you want it installed.
+Context Tap has two parts: the app and a GNOME Shell extension. The app is the same Tauri app and `ui/` frontend as the Windows and macOS versions. The extension docks the window, keeps it on top, reads window focus, and takes screenshots. The app talks to the extension over D-Bus.
+
+### Build prerequisites (one time)
+
+Install Node.js LTS, Rust (rustc 1.92 or newer, from [rustup](https://rustup.rs)), and the Tauri Linux libraries. See the [Tauri Linux prerequisites](https://v2.tauri.app/start/prerequisites/#linux) for other distributions.
+
+Fedora:
+
+```sh
+sudo dnf install webkit2gtk4.1-devel openssl-devel curl wget file libappindicator-gtk3-devel librsvg2-devel gcc gcc-c++ make pkgconf-pkg-config nodejs npm
+```
+
+Debian or Ubuntu:
+
+```sh
+sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config nodejs npm
+```
+
+### Build
+
+From the repository root:
+
+```sh
+bash scripts/linux/build-release.sh
+```
+
+The output is `src-tauri/target/release/context-tap`. The script installs the `ui/` packages the first time. `bash scripts/linux/build-run.sh` builds a debug copy and starts it. `bash scripts/linux/test.sh` runs the UI tests and the Rust tests. Quit the installed Context Tap before you start a debug copy, because only one copy can own the D-Bus name.
+
+### Install
+
+Build first. Then run `shell/install.sh` in one of three modes based on how you want it installed.
 
 For most installations, just installing it for your user if fine so just run the install.sh script without parameters.
 
@@ -308,7 +338,7 @@ shell/install.sh --dev
 ```
 
 - Links the extension to the repo, so your edits go live after the next login without deploying it.
-- The app runs from the repo.
+- The app runs from the repo. The launcher starts the newest build in `src-tauri/target` (release or debug).
 - **Do not use Remove in the Extensions app with this mode.** GNOME follows the link and deletes the files in the repo `shell/` folder. To turn the extension off, use the on/off switch.
 
 ### System install (packages)

@@ -3,6 +3,7 @@
 #   install.sh            Copy Context Tap and its extension into your home folder.
 #   install.sh --dev      Link the extension to this repo and run the app from it.
 #   install.sh --system   Install for all users (run as root). Honors PREFIX and DESTDIR.
+# Build the app first: bash scripts/linux/build-release.sh
 set -eu
 
 mode=user
@@ -16,6 +17,15 @@ esac
 shell_dir=$(CDPATH= cd -- "$(dirname "$0")" && pwd)
 repo=$(CDPATH= cd -- "$shell_dir/.." && pwd)
 uuid=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["uuid"])' "$shell_dir/metadata.json")
+binary="$repo/src-tauri/target/release/context-tap"
+if [ "$mode" != dev ] && [ ! -x "$binary" ]; then
+  echo "Build Context Tap first: bash scripts/linux/build-release.sh" >&2
+  exit 1
+fi
+if [ "$mode" = dev ] && [ ! -x "$binary" ] && [ ! -x "$repo/src-tauri/target/debug/context-tap" ]; then
+  echo "Build Context Tap first: bash scripts/linux/build-release.sh" >&2
+  exit 1
+fi
 
 if [ "$mode" = system ]; then
   prefix="${PREFIX:-/usr}"
@@ -60,8 +70,10 @@ else
   mkdir -p "$ext"
   cp "$shell_dir/extension.js" "$shell_dir/metadata.json" "$ext/"
   replace_dir "$app"
-  mkdir -p "$app/data"
-  cp -R "$repo/bin" "$repo/src" "$app/"
+  mkdir -p "$app/data" "$app/libexec"
+  cp -R "$repo/bin" "$app/"
+  cp "$binary" "$app/libexec/context-tap"
+  chmod +x "$app/libexec/context-tap"
   cp -R "$repo/data/icons" "$app/data/"
 fi
 chmod +x "$app/bin/context-tap"
