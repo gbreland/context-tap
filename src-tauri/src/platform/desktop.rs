@@ -446,12 +446,14 @@ fn focus_app(app_id: &str) -> Result<(), String> {
 }
 
 fn remember_focus(cache: &Mutex<Cache>, app: &AppHandle, app_id: &str, title: &str, previous: &str) {
+    if let Ok(mut cache) = cache.lock() {
+        cache.last_app = app_id.to_string();
+    }
     let target = if app_id == ASSISTANT_ID { previous } else { app_id };
     if !target.is_empty() && target != ASSISTANT_ID {
         if let Ok(Some(shot)) = capture_app(target) {
             if let Ok(mut cache) = cache.lock() {
                 cache.shots.insert(target.to_string(), shot);
-                cache.last_app = app_id.to_string();
             }
         }
     }
@@ -607,9 +609,14 @@ unsafe extern "system" fn foreground_hook(
 ) {
     let Some(state) = HOOK_STATE.get() else { return };
     raise_dock(&state.cache, hwnd);
+    let previous = state.cache.lock().map(|cache| cache.last_app.clone()).unwrap_or_default();
+    let panel = state.cache.lock().map(|cache| cache.hwnd != 0 && cache.hwnd == hwnd.0 as isize).unwrap_or(false);
+    if panel {
+        remember_focus(&state.cache, &state.app, ASSISTANT_ID, "Context Tap", &previous);
+        return;
+    }
     let Some(window) = window_from_hwnd(hwnd) else { return };
     let row = row_for(&window);
-    let previous = state.cache.lock().map(|cache| cache.last_app.clone()).unwrap_or_default();
     remember_focus(&state.cache, &state.app, &row.app_id, &row.title, &previous);
 }
 

@@ -25,6 +25,11 @@
       <button type="button" class="style-circle style-light" data-scheme="light" title="Light Style"></button>
       <button type="button" class="style-circle style-dark" data-scheme="dark" title="Dark Style"></button>
     </div>
+    <div class="font-row">
+      <button id="font-down" type="button" title="Smaller text" aria-label="Smaller text">−</button>
+      <span id="font-size">13px</span>
+      <button id="font-up" type="button" title="Larger text" aria-label="Larger text">+</button>
+    </div>
     <div class="dock-row">
       <button id="dock-left" class="on" type="button" title="Dock left" aria-label="Dock left">
         <svg viewBox="0 0 16 16"><path opacity=".35" d="M8 13V3h5c.55 0 1 .45 1 1v8c0 .55-.45 1-1 1z"/><path d="M3 1C1.36 1 0 2.36 0 4v8c0 1.64 1.36 3 3 3h10c1.64 0 3-1.36 3-3V4c0-1.64-1.36-3-3-3zm0 2h5v10H3c-.57 0-1-.43-1-1V4c0-.57.43-1 1-1m6 0h4c.57 0 1 .43 1 1v8c0 .57-.43 1-1 1H9z"/></svg>
@@ -38,6 +43,7 @@
     </div>
     <label class="menu-switch">Always on Top <input id="above" type="checkbox" checked><span class="switch"></span></label>
     <label class="menu-switch">Submit with Ctrl+Enter <input id="submit-ctrl" type="checkbox"><span class="switch"></span></label>
+    <label class="menu-switch">Plain text copy <input id="plain-copy" type="checkbox"><span class="switch"></span></label>
     <button id="account-button" type="button" hidden></button>
     <div id="account-card" hidden>
       <div id="account-name"></div>

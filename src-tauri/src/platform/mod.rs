@@ -29,6 +29,7 @@ mod hover;
 mod screencapture;
 
 #[derive(serde::Deserialize)]
+#[allow(dead_code)]
 pub struct HoverZone {
     pub x: f64,
     pub y: f64,

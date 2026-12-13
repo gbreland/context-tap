@@ -1,21 +1,22 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ageLabel, elapsedLabel } from './logic/age.js';
-import { allowFrom, decision, decide } from './logic/context.js';
+import { allowFrom, decision, decide, freshLines } from './logic/context.js';
+import { contextComposition, imageTokens, pngSize } from './logic/context-mix.js';
 import { isPowerShellHost } from './logic/shell-app.js';
 import { chatTitle, emptyIndex, normalizeIndex, upsertChat } from './logic/chats.js';
 import {
-    BASH_HELPER, FISH_HELPER, ZSH_HELPER, closesGuidedSet, commandBody, commandOutput, consoleDone, consoleStart,
-    expectOk, groupExpect, groupName, hookLine, makeRunId, parseRun, promptCount, resultsHeader, resultsText,
+    BASH_HELPER, FISH_HELPER, ZSH_HELPER, commandBody, commandOutput, consoleDone, consoleStart,
+    expectOk, groupExpect, groupName, hiddenScript, hookLine, makeRunId, normalizeShell, parseRun, promptCount, reportsResult, resultsHeader, resultsText,
 } from './logic/guided.js';
 import { GUIDED_TEXT, TERMINAL_ACTION_TEXT } from './logic/markdown.js';
-import { commandUnits, withEnter } from './logic/insert.js';
-import { isShellLang, isTerminalAction, linkSpans, markdownBlocks } from './logic/markdown.js';
+import { withEnter } from './logic/insert.js';
+import { isShellLang, isTerminalAction, linkSpans, markdownBlocks, shellFromLang } from './logic/markdown.js';
 import { ASSISTANT_ID, host, onDelta, onFocus, onPlacement, onSignInFailed, onSignedIn } from './host.js';
 
 const POLICY = 'Give only the next step, then wait. Do not give a full lecture or the later steps. You can read application context. You cannot directly control apps or send anything to them automatically. A command or action can be suggested to the user and they will be able to click on the action to send it to the application.';
 const SHELL_HINT = 'Turn on psmux for better app integration';
 
-const RUN_RULE = 'When a terminal is connected, every command the user can run goes in one fenced block that starts with ```bash terminal-action. Inline code does not make a Run button. A sample or an example they asked to run uses that fence. A blank line starts another Run button. The app shows Run All for more than one command.';
+const RUN_RULE = 'When a terminal is connected, each group the user can run goes in its own fenced block. Start the fence with the shell name and terminal-action, for example ```bash terminal-action or ```powershell terminal-action. The shell name is bash, zsh, fish, or powershell. Name the shell at the prompt. After ssh, name the remote shell. Inline code does not make a Run button. One fence is one Run button. A blank line stays in the fence. The default is one fence per group. A request for grouped commands means every group is its own fence in this reply. Do not wrap separate groups in one subshell. Several fences get Run All. Use one fence only when the user asks for a script, one file, or one code block.';
 
 const $ = id => document.getElementById(id);
 const history = $('history');
@@ -33,6 +34,7 @@ let terminal = null;
 let shots = new Map();
 let shotAt = new Map();
 let runs = new Map();
+let sendMarks = new Map();
 let sending = false;
 let followBottom = true;
 let painting = false;
@@ -46,6 +48,12 @@ let profile = { name: '', email: '' };
 let dockMode = 'left';
 let submitCtrl = false;
 let scheme = 'default';
+const FONT_MIN = 10;
+const FONT_MAX = 20;
+const FONT_DEFAULT = 13;
+let fontSize = FONT_DEFAULT;
+let plainCopy = false;
+const COPY_STYLE = ['color', 'font-weight', 'font-style', 'font-family', 'text-decoration-line', 'white-space'];
 
 function showError(error) {
     const text = error?.message || String(error || '');
@@ -209,12 +217,36 @@ function pngBytes(data) {
     return Math.max(0, Math.floor(data.length * 3 / 4) - pad);
 }
 
+function terminalKey() {
+    const pane = terminal?.paneId || `${working.appId}:${working.pid || 0}`;
+    return `${chatId}|${pane}`;
+}
+
+function terminalPart() {
+    const key = terminalKey();
+    const mark = sendMarks.get(key);
+    const { fresh, lines } = freshLines(mark || [], terminal?.text || '');
+    const where = [terminal?.title, terminal?.directory].filter(Boolean).join(' ');
+    let block;
+    if (!mark)
+        block = `Focused terminal: ${where}\n\n\`\`\`\n${fresh.slice(-12000)}\n\`\`\``;
+    else if (fresh)
+        block = `Focused terminal: ${where} (new lines since the last prompt)\n\n\`\`\`\n${fresh.slice(-12000)}\n\`\`\``;
+    else
+        block = `Focused terminal: ${where}. No new output since the last prompt.`;
+    return { key, lines, block };
+}
+
+function markTerminalSent(key, lines) {
+    if (key && lines)
+        sendMarks.set(key, lines);
+}
+
 function terminalDetail() {
     const text = terminal?.text?.trim() || '';
     if (!text)
         return '';
-    const head = ['Focused terminal:', terminal.title, terminal.directory, terminal.container].filter(Boolean).join(' ');
-    return `${head}\n\n${terminal.text.slice(-12000)}`;
+    return terminalPart().block;
 }
 
 function setSection(name, text, checked) {
@@ -546,6 +578,16 @@ function promptCopyText(message) {
     return lines.join('\n');
 }
 
+function isCommandPart(part) {
+    return part.type === 'code'
+        && (isTerminalAction(part.lang) || isShellLang(part.lang))
+        && Boolean(commandBody(part.text));
+}
+
+function commandParts(message) {
+    return markdownBlocks(message.text || '').filter(isCommandPart);
+}
+
 function renderMessage(message) {
     const block = document.createElement('article');
     block.className = message.role === 'user' ? 'user-message' : 'assistant-message';
@@ -614,9 +656,17 @@ function renderMessage(message) {
         block.append(wait);
         return block;
     }
-    for (const part of markdownBlocks(message.text)) {
+    const parts = markdownBlocks(message.text);
+    const commands = parts.filter(isCommandPart);
+    let seen = 0;
+    for (const part of parts) {
         if (part.type === 'code') {
             block.append(codeCard(part));
+            if (isCommandPart(part)) {
+                seen += 1;
+                if (commands.length > 1 && seen === commands.length)
+                    block.append(runAllButton(commands));
+            }
             continue;
         }
         const line = document.createElement('div');
@@ -671,31 +721,35 @@ function codeCard(part) {
         wrap.append(copyCard(part.text));
         return wrap;
     }
-    const units = commandUnits(part.text);
-    for (const unit of units) {
-        const shell = document.createElement('div');
-        shell.className = 'command-shell';
-        const body = document.createElement('pre');
-        body.textContent = commandBody(unit);
-        const play = document.createElement('button');
-        play.type = 'button';
-        play.className = 'play';
-        play.title = 'Run';
-        play.dataset.unit = unit;
-        play.append(playIcon());
-        play.addEventListener('click', () => runCommand(unit, mode === 'guided'));
-        shell.append(body, copyButton(commandBody(unit)), play);
-        wrap.append(shell);
+    const shown = commandBody(part.text);
+    if (!shown) {
+        wrap.append(copyCard(part.text));
+        return wrap;
     }
-    if (units.length > 1) {
-        const all = document.createElement('button');
-        all.type = 'button';
-        all.className = 'run-all';
-        all.textContent = 'Run All';
-        all.addEventListener('click', () => runCommand(part.text, mode === 'guided'));
-        wrap.append(all);
-    }
+    const shell = document.createElement('div');
+    shell.className = 'command-shell';
+    const body = document.createElement('pre');
+    body.textContent = shown;
+    const play = document.createElement('button');
+    play.type = 'button';
+    play.className = 'play';
+    play.title = 'Run';
+    play.dataset.unit = part.text;
+    play.append(playIcon());
+    play.addEventListener('click', () => runCommand(part.text, mode === 'guided', part.lang));
+    shell.append(body, copyButton(shown), play);
+    wrap.append(shell);
     return wrap;
+}
+
+function runAllButton(parts) {
+    const all = document.createElement('button');
+    all.type = 'button';
+    all.className = 'run-all';
+    all.textContent = 'Run All';
+    const text = parts.map(part => part.text.trim()).filter(Boolean).join('\n\n');
+    all.addEventListener('click', () => runCommand(text, mode === 'guided', parts[0].lang));
+    return all;
 }
 
 function bar(part, whole) {
@@ -757,21 +811,81 @@ function togglePromptStats(message, article) {
     article.querySelector('.prompt-head').after(promptStatsPanel(message));
 }
 
+const MIX_COLOR = {
+    instructions: '#9a9996',
+    history: '#9141ac',
+    terminal: '#3584e4',
+    screenshot: '#33d17a',
+    other: '#c061cb',
+    request: '#e5a50a',
+};
+
+function compositionBlock(mix) {
+    const box = document.createElement('div');
+    box.className = 'mix';
+    const title = document.createElement('h3');
+    title.textContent = 'Context composition';
+    const bar = document.createElement('div');
+    bar.className = 'mix-bar';
+    for (const row of mix.rows) {
+        if (!row.tokens)
+            continue;
+        const seg = document.createElement('i');
+        seg.style.width = `${Math.max(1, Math.round(row.tokens / mix.total * 1000) / 10)}%`;
+        seg.style.background = MIX_COLOR[row.key];
+        bar.append(seg);
+    }
+    box.append(title, bar);
+    for (const row of mix.rows) {
+        if (!row.tokens && row.key === 'other')
+            continue;
+        const line = document.createElement('div');
+        line.className = 'mix-row';
+        const name = document.createElement('span');
+        const dot = document.createElement('i');
+        dot.style.background = MIX_COLOR[row.key];
+        name.append(dot, document.createTextNode(row.label));
+        const count = document.createElement('span');
+        count.textContent = detailCount(row.tokens);
+        line.append(name, count);
+        box.append(line);
+    }
+    const total = document.createElement('div');
+    total.className = 'mix-total';
+    const label = document.createElement('span');
+    label.textContent = 'Total';
+    const count = document.createElement('span');
+    count.textContent = detailCount(mix.total);
+    total.append(label, count);
+    const note = document.createElement('p');
+    note.className = 'mix-note';
+    note.textContent = 'Latest prompt. Terminal text holds only the new lines since the prompt before it. Earlier screenshots stay out.';
+    box.append(total, note);
+    return box;
+}
+
 function fillSession() {
     const totals = chatTotals();
     const box = $('session');
     box.replaceChildren();
+    const prompts = messages.filter(message => message.role === 'user').length;
     const title = document.createElement('h3');
     title.textContent = 'Session';
     const ratio = document.createElement('div');
     ratio.textContent = `${ratioText(totals.cached, totals.input)} input cached`;
     box.append(title, ratio, bar(totals.cached, totals.input));
+    box.append(statRow('Prompts', String(prompts)));
     box.append(statRow('Input', detailCount(totals.input)));
     box.append(statRow('Cached', detailCount(totals.cached)));
     box.append(statRow('Uncached', detailCount(Math.max(0, totals.input - totals.cached))));
     box.append(statRow('Output', detailCount(totals.output)));
     box.append(statRow('Cache ratio', ratioText(totals.cached, totals.input)));
     box.append(statRow('Thinking', durationText(totals.thinking)));
+    const mix = contextComposition(messages, developerText().length);
+    if (mix)
+        box.append(compositionBlock(mix));
+    const list = document.createElement('div');
+    list.className = 'session-list';
     for (const message of messages) {
         if (message.role !== 'user')
             continue;
@@ -785,12 +899,13 @@ function fillSession() {
         const pct = document.createElement('span');
         pct.textContent = percentText(account.cached, account.input);
         row.append(when, bar(account.cached, account.input), pct);
-        box.append(row);
+        list.append(row);
     }
+    box.append(list);
     box.hidden = false;
 }
 
-async function runCommand(text, guided) {
+async function runCommand(text, guided, lang) {
     showError('');
     if (!guided) {
         try {
@@ -803,9 +918,35 @@ async function runCommand(text, guided) {
     }
     const body = commandBody(text);
     const end = await host.shellEnd(working.pid);
-    if (!end?.pid)
-        return showError(new Error('Cannot write to the terminal.'));
-    const shell = end.shell === 'fish' ? 'fish' : end.shell === 'zsh' ? 'zsh' : 'bash';
+    const declared = shellFromLang(lang);
+    const local = shellOf(end);
+    const localHook = declared !== 'powershell'
+        && (local === 'bash' || local === 'zsh' || local === 'fish')
+        && Boolean(end?.tty) && await host.writeTty(end.tty, '');
+    if (!end?.pid || !localHook) {
+        const paneId = end?.paneId || terminal?.paneId || '';
+        if (!paneId)
+            return showError(new Error('Cannot write to the terminal.'));
+        const shell = declared;
+        const id = makeRunId();
+        const name = groupName(text) || 'Command';
+        const run = {
+            id, name, shell, body: body || text, text,
+            pid: end?.pid || 0, tty: end?.tty || '', paneId,
+            expect: groupExpect(text), state: 'running', phase: 'wait', startedAt: Date.now(),
+            code: null, output: '', sent: false, waitPrompt: false,
+        };
+        runs.set(id, run);
+        try {
+            await host.insert(working.appId, paneId, withEnter(hiddenScript(run.id, run.name, run.shell, run.body)));
+            await host.focusApp(working.appId);
+        } catch (error) {
+            if (failRun(run, error?.message || String(error)))
+                sendResults([...runs.values()]).catch(showError);
+        }
+        return;
+    }
+    const shell = local;
     const id = makeRunId();
     const name = groupName(text) || 'Command';
     const run = {
@@ -829,6 +970,10 @@ async function runCommand(text, guided) {
     }
 }
 
+function shellOf(end) {
+    return normalizeShell(end?.shell);
+}
+
 function failRun(run, message) {
     run.state = 'done';
     run.code = 127;
@@ -837,8 +982,7 @@ function failRun(run, message) {
     run.seconds = Math.max(0, Math.round((Date.now() - run.startedAt) / 1000));
     paintRun(run);
     showError(new Error(message));
-    const keys = latestCommandKeys();
-    return mode === 'guided' && closesGuidedSet(run.body, keys.lastBody, keys.wholeBody);
+    return noteReport(run);
 }
 
 async function armRun(run) {
@@ -855,17 +999,14 @@ function latestCommandKeys() {
         const message = messages[i];
         if (message.role !== 'assistant')
             continue;
-        const blocks = [];
-        for (const part of markdownBlocks(message.text || '')) {
-            if (isTerminalAction(part.lang) || isShellLang(part.lang))
-                blocks.push(part.text);
-        }
+        const blocks = commandParts(message);
         if (!blocks.length)
             continue;
-        const units = commandUnits(blocks[blocks.length - 1]);
+        const last = blocks[blocks.length - 1];
+        const joined = blocks.map(part => part.text.trim()).filter(Boolean).join('\n\n');
         return {
-            lastBody: commandBody(units[units.length - 1] || ''),
-            wholeBody: commandBody(blocks[blocks.length - 1]),
+            lastBody: commandBody(last.text),
+            wholeBody: commandBody(joined),
         };
     }
     return { lastBody: '', wholeBody: '' };
@@ -888,6 +1029,11 @@ async function checkRuns() {
                 continue;
             }
             if (run.phase === 'hook') {
+                if (!(await host.writeTty(run.tty, ''))) {
+                    await host.insert(working.appId, run.paneId, withEnter(hiddenScript(run.id, run.name, run.shell, run.body)));
+                    run.phase = 'wait';
+                    continue;
+                }
                 if (await host.helperFresh(run.pid, run.shell))
                     await armRun(run);
                 else if (run.waitPrompt) {
@@ -895,15 +1041,15 @@ async function checkRuns() {
                     if (again?.atPrompt && again.pid) {
                         run.pid = again.pid;
                         run.tty = again.tty || run.tty;
-                        run.shell = again.shell === 'fish' ? 'fish' : again.shell === 'zsh' ? 'zsh' : 'bash';
+                        run.shell = shellOf(again);
                         run.waitPrompt = false;
                         run.startedAt = Date.now();
                         await host.ensureHelper(run.shell, run.shell === 'fish' ? FISH_HELPER : run.shell === 'zsh' ? ZSH_HELPER : BASH_HELPER);
                         await host.insert(working.appId, run.paneId, withEnter(hookLine(run.shell)));
                     }
                 } else if (await hookRejected(run)) {
-                    if (failRun(run, 'The terminal did not accept the guided hook.'))
-                        report = true;
+                    await host.insert(working.appId, run.paneId, withEnter(hiddenScript(run.id, run.name, run.shell, run.body)));
+                    run.phase = 'wait';
                 }
                 continue;
             }
@@ -928,15 +1074,26 @@ async function checkRuns() {
             run.output = commandOutput('', parsed.output, run.body);
             run.matched = expectOk(run.output, run.expect);
             paintRun(run);
-            const keys = latestCommandKeys();
-            if (mode === 'guided' && closesGuidedSet(run.body, keys.lastBody, keys.wholeBody))
+            if (noteReport(run))
                 report = true;
         }
+        if ([...runs.values()].some(run => run.report && !run.sent))
+            report = true;
     } finally {
         checking = false;
     }
     if (report)
         await sendResults([...runs.values()]);
+}
+
+function noteReport(run) {
+    if (mode !== 'guided')
+        return false;
+    const keys = latestCommandKeys();
+    if (!reportsResult(run, keys.lastBody, keys.wholeBody))
+        return false;
+    run.report = true;
+    return true;
 }
 
 function paintRun(run) {
@@ -953,7 +1110,7 @@ function paintRun(run) {
 
 async function hookRejected(run) {
     const text = await paneText(run);
-    return /no such file or directory:/.test(text) && /context-tap\/g\.(zsh|sh|fish)/.test(text);
+    return /no such file or directory/i.test(text) && /context-tap\/g\.(zsh|sh|fish)/.test(text);
 }
 
 async function paneText(run) {
@@ -1015,7 +1172,7 @@ async function onFocusChange(event) {
     const row = rows.find(item => item.appId === (event.appId === ASSISTANT_ID ? event.previousAppId : event.appId));
     if (row)
         working = { appId: row.appId, name: row.name, title: row.title, pid: row.pid };
-    if (previous !== working.appId || event.title)
+    if (event.appId === ASSISTANT_ID || previous !== working.appId || event.title)
         await refreshContext();
 }
 
@@ -1088,23 +1245,49 @@ async function sendMessage(text, extra = {}) {
     messages.push({ role: 'assistant', text: '' });
     render();
     await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await refreshContext();
     const sendTerm = terminalOn() && decision(allow, 'terminal', working.appId) === 'allow' && extra.kind !== 'results';
     const image = shots.get(shotId());
     const sendShot = Boolean(image?.pngBase64) && decision(allow, 'screenshot', shotId()) === 'allow';
     let prompt = body;
-    if (decision(allow, 'packages') === 'allow' && facts.packages)
-        prompt += `\n\nUser-installed packages:\n${facts.packages}`;
-    if (sendTerm)
-        prompt += `\n\nFocused terminal: ${[terminal.title, terminal.directory].filter(Boolean).join(' ')}\n\n\`\`\`\n${terminal.text.slice(-12000)}\n\`\`\``;
-    if (sendShot)
-        prompt += `\n\nScreenshot of ${image.title} at ${image.timestampUs}.`;
-    prompt += `\n\napplication: ${terminalOn() ? 'terminal' : (working.title || 'none')}\nterminal_actions_available: ${terminalOn() ? 'true' : 'false'}`;
-    if (terminalOn())
-        prompt += `\n${RUN_RULE}`;
+    let attached = '';
+    let terminalBlock = '';
+    if (decision(allow, 'packages') === 'allow' && facts.packages) {
+        const piece = `\n\nUser-installed packages:\n${facts.packages}`;
+        prompt += piece;
+        attached += piece;
+    }
+    const termPart = terminalOn() && decision(allow, 'terminal', working.appId) === 'allow' ? terminalPart() : null;
+    if (sendTerm && termPart) {
+        terminalBlock = `\n\n${termPart.block}`;
+        prompt += terminalBlock;
+    }
+    if (sendShot) {
+        const piece = `\n\nScreenshot of ${image.title} at ${image.timestampUs}.`;
+        prompt += piece;
+        attached += piece;
+    }
+    const tail = `\n\napplication: ${terminalOn() ? 'terminal' : (working.title || 'none')}\nterminal_actions_available: ${terminalOn() ? 'true' : 'false'}`;
+    prompt += tail;
+    attached += tail;
+    if (terminalOn()) {
+        const piece = `\n${RUN_RULE}`;
+        prompt += piece;
+        attached += piece;
+    }
+    const shotSize = sendShot ? pngSize(image.pngBase64) : null;
+    const instructions = developerText();
+    user.context = {
+        instructions: instructions.length,
+        request: body.length,
+        terminal: terminalBlock.length,
+        other: attached.length,
+        shotTokens: shotSize ? imageTokens(shotSize.width, shotSize.height) : 0,
+    };
     const parts = [{ type: 'input_text', text: prompt }];
     if (sendShot)
         parts.push({ type: 'input_image', image_url: `data:image/png;base64,${image.pngBase64}` });
-    const input = [{ role: 'developer', content: developerText() }];
+    const input = [{ role: 'developer', content: instructions }];
     for (const message of messages.slice(0, -2))
         input.push({ role: message.role, content: message.sentText || message.text });
     input.push({ role: 'user', content: parts });
@@ -1121,6 +1304,8 @@ async function sendMessage(text, extra = {}) {
         messages[messages.length - 1].outputTokens = result.output;
         user.inputTokens = result.input;
         user.cachedTokens = result.cached;
+        if (termPart)
+            markTerminalSent(termPart.key, termPart.lines);
         await saveChats();
         render();
         stickToBottom();
@@ -1154,8 +1339,10 @@ async function sendResults(list) {
     const include = decision(allow, 'terminal', working.appId) === 'allow';
     const ok = await sendMessage(resultsText(fresh, include), { summary: resultsHeader(fresh), kind: 'results', keep: true });
     if (!ok) {
-        for (const run of fresh)
+        for (const run of fresh) {
             run.sent = false;
+            run.report = false;
+        }
     }
 }
 
@@ -1169,6 +1356,76 @@ async function saveLayout(extra) {
     const layout = await loadJson('layout.json', {});
     Object.assign(layout, extra);
     await host.writeData('layout.json', JSON.stringify(layout));
+}
+
+function styledCopyHtml(selection) {
+    const range = selection.getRangeAt(0);
+    const shell = document.createElement('div');
+    shell.append(range.cloneContents());
+    for (const node of [...shell.querySelectorAll('button, svg')])
+        node.remove();
+    const host = range.commonAncestorContainer.nodeType === 1
+        ? range.commonAncestorContainer
+        : range.commonAncestorContainer.parentElement;
+    writeCopyStyle(shell, host);
+    for (const node of shell.querySelectorAll('*')) {
+        node.removeAttribute('class');
+        node.removeAttribute('id');
+        const live = sourceElement(node, selection);
+        if (live)
+            writeCopyStyle(node, live);
+        else
+            node.removeAttribute('style');
+    }
+    return shell.outerHTML;
+}
+
+function writeCopyStyle(node, live) {
+    const computed = getComputedStyle(live);
+    const parts = [];
+    for (const prop of COPY_STYLE) {
+        const value = computed.getPropertyValue(prop);
+        if (!value)
+            continue;
+        if (prop === 'font-weight' && (value === '400' || value === 'normal'))
+            continue;
+        if (prop === 'font-style' && value === 'normal')
+            continue;
+        if (prop === 'text-decoration-line' && (value === 'none' || value === 'initial'))
+            continue;
+        parts.push(`${prop}: ${value}`);
+    }
+    if (parts.length)
+        node.setAttribute('style', parts.join('; '));
+    else
+        node.removeAttribute('style');
+}
+
+function sourceElement(clone, selection) {
+    const text = clone.textContent || '';
+    let best = null;
+    let bestLen = Infinity;
+    for (const live of document.getElementsByTagName(clone.tagName)) {
+        if (!selection.containsNode(live, true))
+            continue;
+        const liveText = live.textContent || '';
+        if (text && liveText !== text && !liveText.includes(text))
+            continue;
+        if (liveText.length < bestLen) {
+            best = live;
+            bestLen = liveText.length;
+        }
+    }
+    return best;
+}
+
+function applyFont(next) {
+    const size = Math.round(Number(next));
+    fontSize = Number.isFinite(size) ? Math.min(FONT_MAX, Math.max(FONT_MIN, size)) : FONT_DEFAULT;
+    document.documentElement.style.fontSize = `${fontSize}px`;
+    $('font-size').textContent = `${fontSize}px`;
+    $('font-down').disabled = fontSize <= FONT_MIN;
+    $('font-up').disabled = fontSize >= FONT_MAX;
 }
 
 function applyScheme(next) {
@@ -1209,6 +1466,9 @@ async function boot() {
     submitCtrl = Boolean(layout.submitCtrl);
     $('submit-ctrl').checked = submitCtrl;
     applyScheme(layout.scheme || 'default');
+    applyFont(layout.fontSize);
+    plainCopy = Boolean(layout.plainCopy);
+    $('plain-copy').checked = plainCopy;
     chats = normalizeIndex(await loadJson('chats.json', null));
     const raw = await loadJson('chats.json', { chats: [] });
     if (Array.isArray(raw.chats)) {
@@ -1358,6 +1618,14 @@ for (const button of document.querySelectorAll('.style-circle')) {
         await saveLayout({ scheme });
     });
 }
+$('font-down').addEventListener('click', () => {
+    applyFont(fontSize - 1);
+    saveLayout({ fontSize }).catch(showError);
+});
+$('font-up').addEventListener('click', () => {
+    applyFont(fontSize + 1);
+    saveLayout({ fontSize }).catch(showError);
+});
 $('dock-left').addEventListener('click', () => applyDock('left'));
 $('dock-right').addEventListener('click', () => applyDock('right'));
 $('dock-off').addEventListener('click', () => applyDock('off'));
@@ -1365,6 +1633,22 @@ $('above').addEventListener('change', () => applyDock(dockMode));
 $('submit-ctrl').addEventListener('change', () => {
     submitCtrl = $('submit-ctrl').checked;
     saveLayout({ submitCtrl }).catch(showError);
+});
+$('plain-copy').addEventListener('change', () => {
+    plainCopy = $('plain-copy').checked;
+    saveLayout({ plainCopy }).catch(showError);
+});
+document.addEventListener('copy', event => {
+    const selection = document.getSelection();
+    if (!selection || selection.isCollapsed || !selection.rangeCount)
+        return;
+    const anchor = selection.anchorNode?.nodeType === 1 ? selection.anchorNode : selection.anchorNode?.parentElement;
+    if (anchor?.closest('textarea, input'))
+        return;
+    event.preventDefault();
+    event.clipboardData.setData('text/plain', selection.toString());
+    if (!plainCopy)
+        event.clipboardData.setData('text/html', styledCopyHtml(selection));
 });
 $('chart').addEventListener('click', () => {
     if (!$('session').hidden && $('session').querySelector('h3')?.textContent === 'Session') {

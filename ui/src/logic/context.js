@@ -62,6 +62,47 @@ export function splitFresh(previous, current) {
     return {sent: '', fresh: text, changed: true};
 }
 
+export function terminalLines(text) {
+    const lines = String(text ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+        .split('\n').map(line => line.replace(/\s+$/, ''));
+    while (lines.length && lines[lines.length - 1] === '')
+        lines.pop();
+    while (lines.length && lines[0] === '')
+        lines.shift();
+    return lines;
+}
+
+function lineOverlap(prior, current) {
+    const most = Math.min(prior.length, current.length);
+    for (let k = most; k >= 2; k--) {
+        let same = true;
+        for (let i = 0; i < k; i++) {
+            if (prior[prior.length - k + i] !== current[i]) {
+                same = false;
+                break;
+            }
+        }
+        if (same)
+            return k;
+    }
+    return 0;
+}
+
+export function freshLines(prior, current) {
+    const before = Array.isArray(prior) ? prior : terminalLines(prior);
+    const lines = terminalLines(current);
+    if (!before.length)
+        return { fresh: lines.join('\n'), lines };
+    if (before.length === lines.length && before.every((line, i) => line === lines[i]))
+        return { fresh: '', lines };
+    let k = lineOverlap(before, lines);
+    if (!k && before.length > 2)
+        k = lineOverlap(before.slice(0, -1), lines);
+    if (!k)
+        return { fresh: lines.join('\n'), lines };
+    return { fresh: lines.slice(k).join('\n'), lines };
+}
+
 function suffixPrefix(previous, current) {
     const limit = current.length;
     const border = new Array(limit);

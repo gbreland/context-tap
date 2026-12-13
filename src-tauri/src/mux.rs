@@ -590,6 +590,7 @@ pub fn shell_end(window_pid: u32) -> Option<ShellEnd> {
     })
 }
 
+#[cfg(target_os = "macos")]
 fn is_prompt_shell(comm: &str) -> bool {
     matches!(shell_name(comm), "zsh" | "bash" | "fish" | "sh" | "dash")
 }
@@ -651,18 +652,29 @@ fn foreground_pid(tty: &str) -> Option<u32> {
 
 fn shell_kind(pid: u32, command: &str) -> String {
     let comm = comm_of(pid);
-    if shell_name(&comm) == "fish" || shell_name(command) == "fish" {
-        return "fish".into();
-    }
-    if shell_name(&comm) == "zsh" || shell_name(command) == "zsh" {
-        return "zsh".into();
+    let left = shell_name(&comm).to_ascii_lowercase();
+    let right = shell_name(command).to_ascii_lowercase();
+    for name in [&left, &right] {
+        if name == "fish" {
+            return "fish".into();
+        }
+        if name == "zsh" {
+            return "zsh".into();
+        }
+        if name == "powershell" || name == "pwsh" {
+            return "powershell".into();
+        }
     }
     "bash".into()
 }
 
 fn shell_name(name: &str) -> &str {
     let base = name.rsplit(['/', '\\']).next().unwrap_or(name).trim();
-    base.strip_prefix('-').unwrap_or(base)
+    let base = base.strip_prefix('-').unwrap_or(base);
+    if base.len() > 4 && base[base.len() - 4..].eq_ignore_ascii_case(".exe") {
+        return &base[..base.len() - 4];
+    }
+    base
 }
 
 fn find_shell(pid: u32, depth: u32) -> Option<ShellEnd> {
@@ -778,6 +790,8 @@ mod tests {
         assert_eq!(super::shell_name("-zsh"), "zsh");
         assert_eq!(super::shell_name("/bin/zsh"), "zsh");
         assert_eq!(super::shell_name("fish"), "fish");
+        assert_eq!(super::shell_name(r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe"), "powershell");
+        assert_eq!(super::shell_name("pwsh.exe"), "pwsh");
     }
 
     #[test]

@@ -179,6 +179,16 @@ export function closesGuidedSet(body, lastBody, wholeBody) {
     return Boolean(wholeBody) && run === String(wholeBody).trim();
 }
 
+export function reportsResult(run, lastBody, wholeBody) {
+    if (!run || run.state !== 'done')
+        return false;
+    if (run.code !== 0 && run.code != null)
+        return true;
+    if (run.matched === false)
+        return true;
+    return closesGuidedSet(run.body, lastBody, wholeBody);
+}
+
 function scanLine(line, state) {
     let quote = state.quote;
     let paren = state.paren;
@@ -422,6 +432,52 @@ export function markerDone(id, shell = 'bash') {
         return ` set __ct_code $status; if test $__ct_code -eq 0; set c 32; set m '✔'; else; set c 31; set m '✘'; end; set __ct_secs (math (date +%s) - $__ct_t); printf '\\r\\033[2K\\033[1;%sm%s CT_DONE %s  exit %s  %ss\\033[0m\\n' $c $m ${id} $__ct_code $__ct_secs`;
     }
     return ` __ct_code=$?; if [ "$__ct_code" -eq 0 ]; then c=32 m='✔'; else c=31 m='✘'; fi; printf '\\r\\033[2K\\033[1;%sm%s CT_DONE %s  exit %s  %ss\\033[0m\\n' "$c" "$m" ${id} "$__ct_code" "$((SECONDS-__ct_t))"`;
+}
+
+export function normalizeShell(name) {
+    const base = String(name ?? '').trim().toLowerCase().replace(/^.*[\\/]/, '').replace(/^-/, '').replace(/\.exe$/, '');
+    if (base === 'fish' || base === 'zsh' || base === 'bash')
+        return base;
+    if (base === 'powershell' || base === 'pwsh')
+        return 'powershell';
+    return 'bash';
+}
+
+function psQuote(value) {
+    return `'${String(value ?? '').replaceAll("'", "''")}'`;
+}
+
+function withRowClear(tail) {
+    const marker = '000000';
+    const prefix = `$__ct_l=${marker}; $__ct_w=[Math]::Max(1,$Host.UI.RawUI.WindowSize.Width); $__ct_r=[Math]::Ceiling(($__ct_l+$__ct_w)/$__ct_w); foreach($__ct_i in 1..$__ct_r){Write-Host ([char]27+'[1A'+[char]13+[char]27+'[2K') -NoNewline}; `;
+    const total = prefix.length + tail.length;
+    return prefix.replace(marker, String(total).padStart(marker.length, '0')) + tail;
+}
+
+function markedPowerShell(id, name, body) {
+    const label = psQuote(name || 'Command');
+    const shown = body ? `Write-Host ${psQuote(body)}; ` : '';
+    const start = `$__ct_t=Get-Date; $__ct_prev=$LASTEXITCODE; Write-Host ([char]27+'[1;36m▶ CT_START ${id}  '+${label}+[char]27+'[0m')`;
+    const done = `if ($LASTEXITCODE -ne $__ct_prev) { $__ct_code = $LASTEXITCODE } elseif ($?) { $__ct_code = 0 } else { $__ct_code = 1 }; $__ct_secs=[int]((Get-Date)-$__ct_t).TotalSeconds; $__ct_m=if ($__ct_code -eq 0) {'✔'} else {'✘'}; $__ct_c=if ($__ct_code -eq 0) {'32'} else {'31'}; Write-Host ([char]27+'[1;'+$__ct_c+'m'+$__ct_m+' CT_DONE ${id}  exit '+$__ct_code+'  '+$__ct_secs+'s'+[char]27+'[0m')`;
+    return withRowClear(`${start}; ${shown}${body}; ${done}`);
+}
+
+export function markedScript(id, name, shell, body) {
+    const text = String(body ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\n$/, '');
+    if (shell === 'powershell')
+        return markedPowerShell(id, name, text);
+    const quoted = shellQuote(text);
+    const shown = text ? `printf '%s\\n' ${quoted}; ` : '';
+    const arm = shell === 'fish' ? 'stty echo' : `stty echo; trap 'stty echo' EXIT`;
+    const hide = `printf '\\033[1A\\r\\033[2K\\033[1B\\r\\033[2K'`;
+    return `${hide}; ${arm}; ${markerStart(id, name, shell)}; ${shown}eval ${quoted}; ${markerDone(id, shell)}`;
+}
+
+export function hiddenScript(id, name, shell, body) {
+    const script = markedScript(id, name, shell, body);
+    if (shell === 'powershell')
+        return script;
+    return `stty -echo\n${script}`;
 }
 
 export function wrapGroup(id, text, shell = 'bash') {

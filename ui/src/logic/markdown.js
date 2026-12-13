@@ -1,50 +1,67 @@
-const SHELL = new Set(['', 'sh', 'bash', 'shell', 'zsh', 'console', 'fish', 'terminal', 'shellsession', 'shell-session']);
-const TERMINAL_ACTION = 'bash terminal-action';
+const SHELL = new Set(['', 'sh', 'bash', 'shell', 'zsh', 'console', 'fish', 'terminal', 'shellsession', 'shell-session', 'powershell', 'pwsh']);
+const ACTION_SHELL = new Set(['bash', 'sh', 'shell', 'zsh', 'fish', 'powershell', 'pwsh']);
 
 export function isShellLang(lang) {
     const text = String(lang ?? '').trim().toLowerCase();
     if (SHELL.has(text))
         return true;
-    return text.startsWith('bash') || text.startsWith('sh ');
+    return text.startsWith('bash') || text.startsWith('sh ') || text.startsWith('zsh')
+        || text.startsWith('fish') || text.startsWith('powershell') || text.startsWith('pwsh');
 }
 
 export function isTerminalAction(lang) {
     const text = String(lang ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
-    return text === TERMINAL_ACTION || text === 'terminal-action'
-        || text === 'sh terminal-action' || text === 'shell terminal-action';
+    const parts = text.split(' ');
+    if (parts.length === 2 && parts[1] === 'terminal-action' && ACTION_SHELL.has(parts[0]))
+        return true;
+    return text === 'terminal-action';
+}
+
+export function shellFromLang(lang) {
+    const head = String(lang ?? '').trim().toLowerCase().split(/\s+/)[0] || '';
+    if (head === 'powershell' || head === 'pwsh')
+        return 'powershell';
+    if (head === 'fish' || head === 'zsh')
+        return head;
+    return 'bash';
 }
 
 export const TERMINAL_ACTION_TEXT = [
-    'Every command the user should run must be inside a fenced code block with the exact info string "bash terminal-action". A plain bash, sh, or unmarked fence does not count.',
+    'Every command the user should run must be inside a fenced code block. The info string is the shell name, a space, then terminal-action. The shell name is bash, zsh, fish, or powershell. A plain fence does not count.',
+    'Name the shell that is waiting at the prompt. Read the terminal text. A PowerShell process that has ssh open to a Linux prompt is bash or zsh, matching that prompt. Write the command in that shell. Use one shell per fence.',
     'Use that marker for every command the user should run now. A sample, an example, or a command they asked to run uses this marker. Use inline code only to name a command inside a sentence. Do not use the marker for terminal output or for a command the user should avoid.',
     'You receive only the last 200 lines of terminal text. If a command may print more, say so. Suggest head, tail, or grep, or split the work so each command returns fewer than 200 lines.',
-    'Group commands. A group is the lines the user should run together with one click. You decide the groups.',
-    'Inside a bash terminal-action block, separate groups with one empty line. Keep the lines of one group next to each other with no empty line between them. The application shows one Run button for each group and one Run All button for the whole block.',
-    'A # comment line that labels a command belongs in the same group as that command, directly above it. Never put a comment alone in a group.',
-    'Example. This block has two groups, so it shows two Run buttons:\n```bash terminal-action\n# GPUs and bound kernel drivers\nlspci -nnk | grep -A3 -Ei \'VGA|3D|Display\'\n\n# Session and desktop\nprintf \'%s %s\\n\' "$XDG_SESSION_TYPE" "$XDG_CURRENT_DESKTOP"\ngnome-shell --version\n```',
+    'One fence is one Run button. A blank line stays inside that fence. The app does not split a fence.',
+    'The default is several fences. Put each group in its own fence. A request for grouped commands, steps, or several Run buttons means every group is its own fence in this reply. When the user asks to split a script into groups, replace that script with one fence per group.',
+    'Keep only the commands for one click in the same fence. Do not wrap separate groups in one subshell or one brace group.',
+    'Use one fence for the whole answer only when the user asks for a script, one file, or one code block. Blank lines stay in that script. That fence has one Run button.',
+    'Several command fences in one reply get one Run All button. The user runs those fences in order in the same shell, so a later fence can use variables from an earlier fence.',
+    'Put the fence name in its first # comment. A # comment that labels a command stays in that fence. Never put a comment alone in a fence.',
+    'Add a line `# expect: <regex>` in that fence when one output proves success.',
+    'Example. Two steps use two fences and show two Run buttons:\n```bash terminal-action\n# GPUs and bound kernel drivers\nlspci -nnk | grep -A3 -Ei \'VGA|3D|Display\'\n```\n```bash terminal-action\n# Session and desktop\nprintf \'%s %s\\n\' "$XDG_SESSION_TYPE" "$XDG_CURRENT_DESKTOP"\ngnome-shell --version\n```',
     'Do not put an empty line inside a loop, a conditional, a brace group, or a heredoc unless it is part of the command.',
-    'Use normal shell syntax. Each line of a group runs in order, as if the user typed it and pressed Enter. Use && when a later command requires earlier success. Use || for a deliberate fallback.',
+    'Use normal shell syntax. Each line of a fence runs in order, as if the user typed it and pressed Enter. Use && when a later command requires earlier success. Use || for a deliberate fallback.',
     'The application does not add && or ; for you.',
-    'Put every command for this reply in one block. A blank line between commands makes another Run button. The app shows Run All when the block has more than one command. Then wait for the user to run them.',
-    'Do not include shell prompts. Keep the block contents limited to the exact text to run.',
-    'Explain destructive actions, privileged operations, and important side effects before the block.',
+    'Do not include shell prompts. Keep the fence contents limited to the exact text to run.',
+    'Explain destructive actions, privileged operations, and important side effects before the fence.',
     'The application may offer Copy or Run controls for marked blocks. You cannot execute commands yourself; never claim execution unless execution results have been provided.',
 ].join('\n\n');
 
 export const GUIDED_TEXT = [
     'Guided mode is on. Follow these rules instead of waiting for pasted terminal text.',
-    'The app shows one Run button for each group. A blank line starts a new group. Run All runs every group in the block.',
-    'Put each command the user can run on its own in its own group.',
-    'Put commands that must run together, or whose output is checked as one result, in the same group.',
-    'You may put several groups in one block when none of them needs a result you do not have yet.',
-    'Do not add a later step that needs the output of a group that has not been run.',
-    'Put the group name in the first # comment of that group.',
-    'Add a line `# expect: <regex>` on that group when one output proves success.',
+    'One fence is one Run button. Open a new fence for each group. A blank line stays in the fence.',
+    'A request for grouped commands means every group is its own fence in this reply. When the user asks to split a script into groups, replace that script with one fence per group.',
+    'Use one fence only when the user asks for a script, one file, or one code block.',
+    'Put commands that must run together, or whose output is checked as one result, in the same fence. Do not wrap separate groups in one subshell.',
+    'Put every group that you can write now into this reply. The app shows Run All for those fences. A later fence can use shell variables set by an earlier fence.',
+    'Leave out a later fence only when you must read command output before you can write that fence.',
+    'Put the fence name in the first # comment of that fence.',
+    'Add a line `# expect: <regex>` on that fence when one output proves success.',
     'Results arrive on their own. Do not ask the user to paste output.',
     'Do not tell the user to leave Guided mode to get more Run buttons.',
     'Decide from the exit code and the output.',
     'Say when the goal is reached and checked.',
-    'The guided hook stays on the shell that was open when Run was clicked. If a command starts another shell, such as su, sudo -i, bash -l, or ssh, that same group must exit back to the original shell. A new shell cannot report the result.',
+    'The guided hook stays on the shell that was open when Run was clicked. If a command starts another shell, such as su, sudo -i, bash -l, or ssh, that same fence must exit back to the original shell. A new shell cannot report the result.',
 ].join('\n');
 
 function escapePango(text) {
