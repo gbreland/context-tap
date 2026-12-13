@@ -1,13 +1,12 @@
 ## Context Tap
-Context Tap is a Gnome side-panel AI assistant extension.  It helps with any task in any application by providing AI prompts with more context
-of the state of the app you are working with. You are always in control of what context is sent.  The UI just reduces the friction of sharing system context, app specific data and screenshots with each prompt.
+Context Tap is a side-panel AI assistant.  It helps with any task in any application by providing an AI prompt with more context
+of the state of the desktop. You are always in control of what context is sent to the AI.  The UI simply reduces the friction of sharing that context which represents the clipboard, app specific data and screenshots with each prompt.
 
-This app is currently more of a demo and only supports login with ChatGPT but if it proves useful, the future plans for improvement are:
+This app is currently only supports login with ChatGPT but if it proves useful, the future plans for improvement are:
 
-* Add more AI agents via CLI integration
+* The addition of more AI agents via CLI integration
 * Multiple screenshots instead of just the last one
-* Live response mode where a cheap AI model watches and decides when your main model might want to provide feedback
-* Multi-step mode where the model provides a series of steps and the app walks you through them one step at a time with AI feedback when needed.
+* More application extensions for terminals, browsers, etc.
 
 ## Screenshots
 
