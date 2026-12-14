@@ -22,7 +22,7 @@ sudo apt install libwebkit2gtk-4.1-dev build-essential curl wget file libxdo-dev
 
 ## Scripts
 
-Run these from the repository root. The name says what the script changes. Windows and macOS scripts build the app only. Linux is the only platform with an extension.
+Run these from the repository root. The name says what the script changes. Linux is the only platform with an extension.
 
 | Script | Covers | Result |
 |---|---|---|
@@ -42,6 +42,8 @@ The build scripts install the `ui/` packages the first time. They change the app
 One `.deb` installs on Debian and Ubuntu. Both systems use `dpkg`. Build that `.deb` on Debian 12 or Ubuntu 22.04 when it must run on those releases. A build on a newer system can need a newer glibc.
 
 `build-release-pacman.sh` writes a PKGBUILD archive. On Arch Linux, `makepkg` turns that archive into an installable package.
+
+Each build also writes a `.sha256` file next to the output. GitHub Actions should upload that checksum with the package.
 
 Build scripts source these helper files:
 

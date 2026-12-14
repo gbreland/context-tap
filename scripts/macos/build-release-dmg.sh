@@ -1,6 +1,6 @@
-#!/bin/sh
-# Build the macOS disk image.
-# From the repository root: ./scripts/macos/build-installer.sh
+#!/usr/bin/env bash
+# Release package. Build a disk image.
+# From the repository root: bash scripts/macos/build-release-dmg.sh
 # Output: src-tauri/target/release/bundle/dmg/
 set -eu
 cd "$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
@@ -8,7 +8,5 @@ cd "$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
 . "$(dirname "$0")/prepare-build-tools.sh"
 # shellcheck source=set-build-number.sh
 . "$(dirname "$0")/set-build-number.sh"
-echo "Hamburger: $ContextTapMenu"
-
-npx --yes @tauri-apps/cli@2 build
-echo "Hamburger: $ContextTapMenu"
+npx --yes @tauri-apps/cli@2 build --bundles dmg
+report_build "$PWD/src-tauri/target/release/bundle/dmg"

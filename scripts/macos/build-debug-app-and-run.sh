@@ -1,16 +1,15 @@
-#!/bin/sh
-# Build the UI, compile the debug app, and start it.
-# From the repository root: ./scripts/macos/build-run.sh
+#!/usr/bin/env bash
+# App only. Build the UI, compile the debug app, and start it.
+# From the repository root: bash scripts/macos/build-debug-app-and-run.sh
+# Quit any other Context Tap first.
 set -eu
 cd "$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
 # shellcheck source=prepare-build-tools.sh
 . "$(dirname "$0")/prepare-build-tools.sh"
 # shellcheck source=set-build-number.sh
 . "$(dirname "$0")/set-build-number.sh"
-echo "Hamburger: $ContextTapMenu"
-
 npm run --prefix ui build
 cargo build --manifest-path src-tauri/Cargo.toml
-echo "Hamburger: $ContextTapMenu"
+report_build "$PWD/src-tauri/target/debug/context-tap"
 
 exec ./src-tauri/target/debug/context-tap

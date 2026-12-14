@@ -70,20 +70,24 @@ Node.js and Cargo are build-time tools, not requirements for running the compile
 
 ## Scripts
 
-Close the running application before a build. Run these from the repository root. Each script moves to the repository root from its own path, then stops when a step fails.
+Close the running application before a build. Run these from the repository root. The name says what the script changes. macOS has no GNOME extension.
 
-| Script | Result |
-|---|---|
-| `./scripts/macos/build-run.sh` | Debug build, then start `src-tauri/target/debug/context-tap` |
-| `./scripts/macos/build-release.sh` | Optimized executable at `src-tauri/target/release/context-tap` |
-| `./scripts/macos/build-installer.sh` | Disk image under `src-tauri/target/release/bundle/dmg/` |
-| `./scripts/macos/test-app.sh` | App tests: UI tests and Rust tests |
+| Script | Covers | Result |
+|---|---|---|
+| `bash scripts/macos/build-debug-app-and-run.sh` | App | Debug build, then start `src-tauri/target/debug/context-tap` |
+| `bash scripts/macos/build-debug-app.sh` | App | Debug executable at `src-tauri/target/debug/context-tap` |
+| `bash scripts/macos/build-release-app.sh` | App | Release executable at `src-tauri/target/release/context-tap` |
+| `bash scripts/macos/build-release-app-and-run.sh` | App | Release build, then start `src-tauri/target/release/context-tap` |
+| `bash scripts/macos/build-release-dmg.sh` | Release package | Disk image at `src-tauri/target/release/bundle/dmg/` |
+| `bash scripts/macos/test-app.sh` | App | UI tests and Rust tests |
 
-`build-installer.sh` produces a disk image. The disk image is not code-signed. `build-release.sh` produces the executable only.
+The `.dmg` is the macOS package. The user opens it and drags Context Tap into Applications. The package is not code-signed. The app-only scripts produce the executable only. Each build also writes a `.sha256` file next to the output. GitHub Actions should upload that checksum with the package.
 
-Build scripts source two helper files:
+The build scripts install the `ui/` packages the first time.
 
-- `scripts/macos/prepare-build-tools.sh` puts Node and Cargo on PATH and checks those programs.
+Build scripts source these helper files:
+
+- `scripts/macos/prepare-build-tools.sh` puts Node and Cargo on PATH, checks those programs, and installs the `ui/` packages when `ui/node_modules` is missing.
 - `scripts/macos/set-build-number.sh` adds one to the build number and sets the hamburger label to `version (build)`.
 
 ## Update and rebuild
@@ -91,13 +95,13 @@ Build scripts source two helper files:
 Close the running application before rebuilding. From the repository root:
 
 ```sh
-git pull --ff-only && npm --prefix ui install && ./scripts/macos/build-run.sh
+git pull --ff-only && npm --prefix ui install && bash scripts/macos/build-debug-app-and-run.sh
 ```
 
 If frontend dependencies have not changed, the install step can be skipped:
 
 ```sh
-./scripts/macos/build-run.sh
+bash scripts/macos/build-debug-app-and-run.sh
 ```
 
 ## Troubleshooting

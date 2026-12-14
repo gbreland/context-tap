@@ -1,6 +1,6 @@
-#!/bin/sh
+#!/usr/bin/env bash
 # App only. Run the UI tests and the Rust tests.
-# From the repository root: ./scripts/macos/test-app.sh
+# From the repository root: bash scripts/macos/test-app.sh
 set -eu
 cd "$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
 # shellcheck source=prepare-build-tools.sh

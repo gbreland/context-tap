@@ -68,7 +68,7 @@ Close the running application before a build. Run these from the repository root
 | `.\scripts\windows\build-installer.ps1` | Windows NSIS installer under `src-tauri\target\release\bundle\nsis\` |
 | `.\scripts\windows\test-app.ps1` | App tests: UI tests and Rust tests |
 
-`build-installer.ps1` produces a setup program. The setup program is not code-signed. `build-release.ps1` produces the executable only.
+`build-installer.ps1` produces a setup program. The setup program is not code-signed. `build-release.ps1` produces the executable only. Each build also writes a `.sha256` file next to the output. GitHub Actions should upload that checksum with the package.
 
 Build scripts source `scripts\windows\set-build-number.ps1`. That file adds one to the build number and sets the hamburger label to `version (build)`.
 

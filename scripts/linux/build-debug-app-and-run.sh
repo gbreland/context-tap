@@ -8,10 +8,8 @@ cd "$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
 . "$(dirname "$0")/prepare-build-tools.sh"
 # shellcheck source=set-build-number.sh
 . "$(dirname "$0")/set-build-number.sh"
-echo "Hamburger: $ContextTapMenu"
-
 npm run --prefix ui build
 cargo build --manifest-path src-tauri/Cargo.toml
-echo "Hamburger: $ContextTapMenu"
+report_build "$PWD/src-tauri/target/debug/context-tap"
 
 exec ./src-tauri/target/debug/context-tap

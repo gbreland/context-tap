@@ -4,11 +4,9 @@
 $ErrorActionPreference = "Stop"
 Set-Location (Resolve-Path (Join-Path $PSScriptRoot "..\.."))
 . (Join-Path $PSScriptRoot "set-build-number.ps1")
-Write-Output "Hamburger: $ContextTapMenu"
-
 npm run --prefix ui build
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 cargo build --release --manifest-path src-tauri/Cargo.toml
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-Write-Output "Hamburger: $ContextTapMenu"
+Report-Build (Join-Path (Get-Location) "src-tauri\target\release\context-tap.exe")

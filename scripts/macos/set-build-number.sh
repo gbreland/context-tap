@@ -28,3 +28,51 @@ printf '%s\n' "$build" > "$build_file"
 export CONTEXT_TAP_BUILD=$build
 ContextTapMenu="$version ($build)"
 export ContextTapMenu
+
+is_package() {
+  case "$1" in
+    *.dmg|*.pkg|*.deb|*.rpm|*.exe|*.msi|*.AppImage|*.apk|*.tar.gz|*.tar.zst) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+write_hash() {
+  file=$1
+  if [ ! -f "$file" ]; then
+    return
+  fi
+  if command -v sha256sum >/dev/null 2>&1; then
+    hash=$(sha256sum "$file")
+    hash=${hash%% *}
+  else
+    hash=$(shasum -a 256 "$file")
+    hash=${hash%% *}
+  fi
+  printf '%s  %s\n' "$hash" "$(basename "$file")" > "$file.sha256"
+  echo "SHA256: $hash"
+  echo "Wrote: $file.sha256"
+}
+
+report_file() {
+  echo "Wrote: $1"
+  write_hash "$1"
+}
+
+report_build() {
+  echo "Context-Tap: $ContextTapMenu"
+  path=$1
+  if [ -d "$path" ]; then
+    found=
+    for f in "$path"/*; do
+      [ -f "$f" ] || continue
+      if is_package "$f"; then
+        report_file "$f"
+        found=1
+      fi
+    done
+    if [ -n "$found" ]; then
+      return
+    fi
+  fi
+  report_file "$path"
+}
