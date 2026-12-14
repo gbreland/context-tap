@@ -2,7 +2,7 @@
 # From the repository root: .\scripts\windows\build-run.ps1
 $ErrorActionPreference = "Stop"
 Set-Location (Resolve-Path (Join-Path $PSScriptRoot "..\.."))
-. (Join-Path $PSScriptRoot "stamp.ps1")
+. (Join-Path $PSScriptRoot "set-build-number.ps1")
 Write-Output "Hamburger: $ContextTapMenu"
 
 npm run --prefix ui build

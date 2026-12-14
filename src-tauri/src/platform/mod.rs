@@ -5,6 +5,7 @@ use crate::types::{Capture, Placement, TerminalState, WindowRow};
 pub trait ShellHost: Send {
     fn ready(&self) -> bool;
     fn watch_focus(&self, app: AppHandle);
+    fn watch_clipboard(&self, _app: AppHandle) {}
     fn list_windows(&self) -> Result<Vec<WindowRow>, String>;
     fn get_capture(&mut self, app_id: &str, now: bool) -> Result<Option<Capture>, String>;
     fn set_placement(&mut self, window: &WebviewWindow, mode: &str, above: bool) -> Result<(), String>;

@@ -48,6 +48,9 @@ trait Shell1 {
 
     #[zbus(signal, name = "FocusChanged")]
     fn focus_changed(&self, app_id: &str, title: &str, previous_app_id: &str) -> ZResult<()>;
+
+    #[zbus(signal, name = "ClipboardChanged")]
+    fn clipboard_changed(&self, clipboard: &str, primary: &str) -> ZResult<()>;
 }
 
 #[proxy(
@@ -259,6 +262,21 @@ impl super::ShellHost for GnomeShell {
                     app_id: args.app_id.to_string(),
                     title: args.title.to_string(),
                     previous_app_id: args.previous_app_id.to_string(),
+                });
+            }
+        });
+    }
+
+    fn watch_clipboard(&self, app: AppHandle) {
+        let Some(conn) = self.conn.clone() else { return };
+        std::thread::spawn(move || {
+            let Ok(proxy) = Shell1ProxyBlocking::new(&conn) else { return };
+            let Ok(signals) = proxy.receive_clipboard_changed() else { return };
+            for signal in signals {
+                let Ok(args) = signal.args() else { continue };
+                let _ = app.emit("clipboard-changed", crate::clipboard::ClipText {
+                    clipboard: args.clipboard.to_string(),
+                    primary: args.primary.to_string(),
                 });
             }
         });

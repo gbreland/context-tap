@@ -1,7 +1,7 @@
-# Add local Node and Cargo directories to PATH.
-# Source this file from a Linux build script. Do not run it alone.
+# Build scripts source this file.
+# It puts Node and Cargo on PATH, checks those programs, checks WebKitGTK, and installs the ui packages when ui/node_modules is missing.
 if [ "${BASH_SOURCE[0]:-$0}" = "$0" ]; then
-  echo "Source this file from a build script. Do not run it alone." >&2
+  echo "Build scripts source this file." >&2
   exit 1
 fi
 

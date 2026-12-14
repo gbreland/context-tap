@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
-# Build the UI, compile the debug app, and start it.
-# From the repository root: bash scripts/linux/build-run.sh
+# App only. Build the UI, compile the debug app, and start it.
+# From the repository root: bash scripts/linux/build-debug-app-and-run.sh
 # The GNOME extension must be on. Quit any other Context Tap first.
 set -eu
 cd "$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
-# shellcheck source=tools.sh
-. "$(dirname "$0")/tools.sh"
-# shellcheck source=stamp.sh
-. "$(dirname "$0")/stamp.sh"
+# shellcheck source=prepare-build-tools.sh
+. "$(dirname "$0")/prepare-build-tools.sh"
+# shellcheck source=set-build-number.sh
+. "$(dirname "$0")/set-build-number.sh"
 echo "Hamburger: $ContextTapMenu"
 
 npm run --prefix ui build

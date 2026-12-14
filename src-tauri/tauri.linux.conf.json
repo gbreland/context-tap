@@ -6,6 +6,12 @@
         "depends": ["tmux"],
         "files": {
           "/usr/share/gnome-shell/extensions/context-tap@context-tap/extension.js": "../shell/extension.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/names.js": "../shell/names.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/layout.js": "../shell/layout.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/windows.js": "../shell/windows.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/dock.js": "../shell/dock.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/shots.js": "../shell/shots.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/bus.js": "../shell/bus.js",
           "/usr/share/gnome-shell/extensions/context-tap@context-tap/metadata.json": "../shell/metadata.json",
           "/usr/share/dbus-1/services/org.contexttap.ContextTap.service": "linux/org.contexttap.ContextTap.service",
           "/etc/xdg/autostart/org.contexttap.ContextTap.desktop": "linux/autostart.desktop"
@@ -15,6 +21,27 @@
         "depends": ["tmux"],
         "files": {
           "/usr/share/gnome-shell/extensions/context-tap@context-tap/extension.js": "../shell/extension.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/names.js": "../shell/names.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/layout.js": "../shell/layout.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/windows.js": "../shell/windows.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/dock.js": "../shell/dock.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/shots.js": "../shell/shots.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/bus.js": "../shell/bus.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/metadata.json": "../shell/metadata.json",
+          "/usr/share/dbus-1/services/org.contexttap.ContextTap.service": "linux/org.contexttap.ContextTap.service",
+          "/etc/xdg/autostart/org.contexttap.ContextTap.desktop": "linux/autostart.desktop"
+        }
+      },
+      "pacman": {
+        "depends": ["tmux"],
+        "files": {
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/extension.js": "../shell/extension.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/names.js": "../shell/names.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/layout.js": "../shell/layout.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/windows.js": "../shell/windows.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/dock.js": "../shell/dock.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/shots.js": "../shell/shots.js",
+          "/usr/share/gnome-shell/extensions/context-tap@context-tap/bus.js": "../shell/bus.js",
           "/usr/share/gnome-shell/extensions/context-tap@context-tap/metadata.json": "../shell/metadata.json",
           "/usr/share/dbus-1/services/org.contexttap.ContextTap.service": "linux/org.contexttap.ContextTap.service",
           "/etc/xdg/autostart/org.contexttap.ContextTap.desktop": "linux/autostart.desktop"

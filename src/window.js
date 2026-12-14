@@ -10,7 +10,7 @@ import Gtk from 'gi://Gtk?version=4.0';
 import Pango from 'gi://Pango';
 
 import {ageLabel, elapsedLabel} from './age.js';
-import {chatTitle, countPairs, loadChats, saveChats, turnsFrom, upsertChat, zipMessages} from './chats.js';
+import {chatTitle, countPairs, loadChats, messagesFromTurns, saveChats, turnsFrom, upsertChat} from './chats.js';
 import {ASSISTANT_ID, SUPPORTED} from './clients.js';
 import {decide, decision, loadAllow, saveAllow} from './context.js';
 import {
@@ -3770,14 +3770,6 @@ export function openWindow(application, services) {
     });
 
     let historyReady = !chatId;
-    let loadGen = 0;
-    // This sign-in can call /v1/responses only. The store code stays, but it does not run.
-    let remoteStore = false;
-
-    function storageRefused(error) {
-        return error?.apiType === 'rejected_by_access_enforcement'
-            || error?.apiCode === 'no_matching_rule';
-    }
 
     function clearCaptures() {
         clients.holdCapture();
@@ -3794,40 +3786,10 @@ export function openWindow(application, services) {
 
     async function persistMessages() {
         const pairs = countPairs(messages);
-        if (!pairs || !remoteStore)
+        if (!pairs)
             return true;
-        try {
-            return await writeMessages(pairs);
-        } catch (error) {
-            if (!storageRefused(error))
-                throw error;
-            remoteStore = false;
-            return false;
-        }
-    }
-
-    async function writeMessages(pairs) {
-        if (!chatId) {
-            const conv = await chatgpt.createConversation();
-            chatId = conv.id;
-            storedPairs = 0;
-            chatIndex = upsertChat(chatIndex, {
-                id: chatId,
-                title: chatTitle(messages[0].text),
-                createdAt: Number(conv.created_at) || Math.floor(Date.now() / 1000),
-                turns: [],
-            });
-            saveChats(chatIndex);
-        }
-        for (let index = storedPairs; index < pairs; index++) {
-            const user = messages[index * 2];
-            const assistant = messages[index * 2 + 1];
-            await chatgpt.addItems(chatId, [
-                {type: 'message', role: 'user', content: [{type: 'input_text', text: user.text}]},
-                {type: 'message', role: 'assistant', content: [{type: 'output_text', text: assistant.text}]},
-            ]);
-        }
-        storedPairs = pairs;
+        if (!chatId)
+            chatId = GLib.uuid_string_random();
         const record = chatIndex.chats.find(row => row.id === chatId);
         chatIndex = upsertChat(chatIndex, {
             id: chatId,
@@ -3836,36 +3798,23 @@ export function openWindow(application, services) {
             turns: turnsFrom(messages),
         });
         saveChats(chatIndex);
+        storedPairs = pairs;
         syncChatTip();
-        const legacy = Gio.File.new_for_path(GLib.build_filenamev([dataDir(), CHAT_FILE]));
-        if (legacy.query_exists(null))
-            legacy.delete(null);
         return true;
     }
 
     function loadOpenChat() {
-        const gen = ++loadGen;
         const id = chatId;
-        if (!id || !chatgpt.signedIn()) {
+        if (!id) {
             historyReady = true;
             return;
         }
-        historyReady = false;
-        chatgpt.listItems(id).then(items => {
-            if (gen !== loadGen || chatId !== id)
-                return;
-            const record = chatIndex.chats.find(row => row.id === id);
-            messages = zipMessages(items, record?.turns ?? []);
-            storedPairs = countPairs(messages);
-            historyReady = true;
-            followBottom = true;
-            redrawMessages();
-        }).catch(error => {
-            if (gen !== loadGen)
-                return;
-            historyReady = true;
-            showError(error);
-        });
+        const record = chatIndex.chats.find(row => row.id === id);
+        messages = messagesFromTurns(record?.turns ?? []);
+        storedPairs = countPairs(messages);
+        historyReady = true;
+        followBottom = true;
+        redrawMessages();
     }
 
     function rebuildChatMenu() {
@@ -3930,14 +3879,10 @@ export function openWindow(application, services) {
     async function openSavedChat(id) {
         if (!id || id === chatId || sending)
             return;
-        if (!chatgpt.signedIn())
-            throw new Error('Sign in with ChatGPT first.');
         if (countPairs(messages))
             await persistMessages();
-        loadGen += 1;
-        const items = await chatgpt.listItems(id);
         const record = chatIndex.chats.find(row => row.id === id);
-        messages = zipMessages(items, record?.turns ?? []);
+        messages = messagesFromTurns(record?.turns ?? []);
         cacheKey = GLib.uuid_string_random();
         chatId = id;
         storedPairs = countPairs(messages);
@@ -3952,29 +3897,20 @@ export function openWindow(application, services) {
     async function startNewChat() {
         if (sending)
             return;
-        let stored = true;
-        if (messages.some(message => message.text)) {
-            if (!chatgpt.signedIn())
-                throw new Error('Sign in with ChatGPT first.');
-            stored = await persistMessages();
-        }
-        loadGen += 1;
+        if (messages.some(message => message.text))
+            await persistMessages();
         chatId = '';
         messages = [];
         cacheKey = GLib.uuid_string_random();
         storedPairs = 0;
         historyReady = true;
         chatIndex.openId = '';
-        if (!stored)
-            chatIndex.skipLegacy = true;
         saveChats(chatIndex);
         clearCaptures();
         followBottom = true;
         redrawMessages();
         chatPopover.popdown();
         syncChatTip();
-        if (!stored)
-            showError(new Error('ChatGPT cannot store chats for this sign-in. The new chat is open.'));
     }
 
     function selectScheme(name) {
@@ -4239,12 +4175,7 @@ export function openWindow(application, services) {
             sending = false;
             send.sensitive = true;
         }
-        try {
-            if (await persistMessages() === false)
-                showError(new Error('ChatGPT cannot store chats for this sign-in.'));
-        } catch (error) {
-            showError(error);
-        }
+        await persistMessages();
         return true;
     }
 

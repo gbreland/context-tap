@@ -49,6 +49,10 @@ function turnRow(turn) {
         row.kind = 'results';
     if (typeof turn?.summary === 'string' && turn.summary)
         row.summary = turn.summary;
+    if (typeof turn?.text === 'string')
+        row.text = turn.text;
+    if (typeof turn?.reply === 'string')
+        row.reply = turn.reply;
     return row;
 }
 
@@ -118,6 +122,8 @@ export function turnsFrom(messages) {
             sentText: user.sentText,
             kind: user.kind,
             summary: user.summary,
+            text: user.text,
+            reply: assistant.text,
         }));
     }
     return turns;
@@ -159,6 +165,40 @@ export function zipMessages(items, turns) {
             messages.push(message);
             turn += 1;
         }
+    }
+    return messages;
+}
+
+export function messagesFromTurns(turns) {
+    const messages = [];
+    for (const turn of turns ?? []) {
+        const user = {role: 'user', text: turn?.text || ''};
+        const sentAt = Number(turn?.sentAt) || 0;
+        if (sentAt)
+            user.sentAt = sentAt;
+        const input = tokenCount(turn?.inputTokens);
+        if (input != null)
+            user.inputTokens = input;
+        const cached = tokenCount(turn?.cachedTokens);
+        if (cached != null)
+            user.cachedTokens = cached;
+        const cacheWrite = tokenCount(turn?.cacheWriteTokens);
+        if (cacheWrite != null)
+            user.cacheWriteTokens = cacheWrite;
+        if (typeof turn?.sentText === 'string' && turn.sentText)
+            user.sentText = turn.sentText;
+        if (turn?.kind === 'results')
+            user.kind = 'results';
+        if (typeof turn?.summary === 'string' && turn.summary)
+            user.summary = turn.summary;
+        const assistant = {role: 'assistant', text: turn?.reply || ''};
+        const elapsed = Number(turn?.elapsedMs);
+        if (Number.isFinite(elapsed))
+            assistant.elapsedMs = elapsed;
+        const output = tokenCount(turn?.outputTokens);
+        if (output != null)
+            assistant.outputTokens = output;
+        messages.push(user, assistant);
     }
     return messages;
 }

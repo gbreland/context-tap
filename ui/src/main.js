@@ -1,6 +1,6 @@
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { ageLabel, elapsedLabel } from './logic/age.js';
-import { allowFrom, decision, decide, freshLines } from './logic/context.js';
+import { allowFrom, clipboardText, decision, decide, freshLines } from './logic/context.js';
 import { contextComposition, imageTokens, pngSize } from './logic/context-mix.js';
 import { isPowerShellHost } from './logic/shell-app.js';
 import { chatTitle, emptyIndex, normalizeIndex, upsertChat } from './logic/chats.js';
@@ -11,7 +11,7 @@ import {
 import { GUIDED_TEXT, TERMINAL_ACTION_TEXT } from './logic/markdown.js';
 import { withEnter } from './logic/insert.js';
 import { isShellLang, isTerminalAction, linkSpans, markdownBlocks, shellFromLang } from './logic/markdown.js';
-import { ASSISTANT_ID, host, onDelta, onFocus, onPlacement, onSignInFailed, onSignedIn } from './host.js';
+import { ASSISTANT_ID, host, onClipboard, onDelta, onFocus, onPlacement, onSignInFailed, onSignedIn } from './host.js';
 
 const POLICY = 'Give only the next step, then wait. Do not give a full lecture or the later steps. You can read application context. You cannot directly control apps or send anything to them automatically. A command or action can be suggested to the user and they will be able to click on the action to send it to the application.';
 const SHELL_HINT = 'Turn on psmux for better app integration';
@@ -23,6 +23,7 @@ const history = $('history');
 const errorBox = $('error');
 
 let allow = allowFrom(null);
+let clipboard = {clipboard: '', primary: ''};
 let facts = { host: '', packages: '', graphics: '' };
 let messages = [];
 let chats = emptyIndex();
@@ -260,6 +261,33 @@ function setSection(name, text, checked) {
     $(`ctx-${name}-bytes`).textContent = byteLabel(utf8Bytes(empty ? '' : text));
 }
 
+function clipLine(text) {
+    return String(text || '').replace(/\s*\n\s*/g, ' ').trim();
+}
+
+function paintClipboard() {
+    const on = decision(allow, 'clipboard') === 'allow';
+    $('clip-card').classList.toggle('on', on);
+    mark($('clip-mark'), on);
+    const box = $('clip-preview');
+    const linux = document.documentElement.dataset.os === 'linux';
+    const next = linux ? `${clipLine(clipboard.clipboard)}\n${clipLine(clipboard.primary)}` : clipboard.clipboard;
+    if (box.dataset.text === next)
+        return;
+    box.dataset.text = next;
+    box.replaceChildren();
+    if (!linux) {
+        box.textContent = next;
+        return;
+    }
+    for (const line of next.split('\n')) {
+        const row = document.createElement('div');
+        row.className = 'clip-line';
+        row.textContent = line;
+        box.append(row);
+    }
+}
+
 function mark(node, on) {
     node.classList.toggle('on', on);
 }
@@ -294,6 +322,7 @@ function paintHeader() {
         $('shot-preview').src = `data:image/png;base64,${image.pngBase64}`;
     $('shot-card').classList.toggle('on', shotOn);
     mark($('shot-mark'), shotOn);
+    paintClipboard();
     const open = !$('detail-list').hidden;
     $('cards').hidden = open;
     const data = terminalDetail();
@@ -304,6 +333,9 @@ function paintHeader() {
     $('ctx-actions').disabled = terminal?.kind !== 'terminal';
     setSection('actions', TERMINAL_ACTION_TEXT, decision(allow, 'terminalInstructions') === 'allow');
     setSection('data', data || 'No terminal text yet.', termOn);
+    const clipBody = clipboardText(document.documentElement.dataset.os, clipboard.clipboard, clipboard.primary);
+    const clipOn = decision(allow, 'clipboard') === 'allow';
+    setSection('clip', clipBody, clipOn);
     $('ctx-shot-row').hidden = !image?.pngBase64;
     if (image?.pngBase64) {
         $('ctx-shot').checked = shotOn;
@@ -556,6 +588,7 @@ async function copyImage(url, button) {
 async function copyText(text, button) {
     try {
         await navigator.clipboard.writeText(text);
+        showClipboard({clipboard: text, primary: clipboard.primary});
         flashCopy(button);
     } catch (error) {
         showError(error);
@@ -1123,9 +1156,39 @@ async function paneText(run) {
     }
 }
 
+let clipSeen = false;
+let clipFlash = 0;
+
+function showClipboard(next) {
+    const clipboardText = String(next?.clipboard || '');
+    const primary = String(next?.primary || '');
+    const first = !clipSeen;
+    clipSeen = true;
+    if (clipboard.clipboard === clipboardText && clipboard.primary === primary)
+        return;
+    clipboard = {clipboard: clipboardText, primary};
+    paintHeader();
+    if (first)
+        return;
+    const card = $('clip-card');
+    card.classList.add('fresh');
+    clearTimeout(clipFlash);
+    clipFlash = setTimeout(() => card.classList.remove('fresh'), 700);
+}
+
+async function refreshClipboard() {
+    const next = await host.clipboard().catch(() => null);
+    if (!next)
+        return;
+    if (document.documentElement.dataset.os === 'linux' && !document.hasFocus())
+        return;
+    showClipboard(next);
+}
+
 async function refreshContext() {
     if (!working.appId) {
         terminal = null;
+        await refreshClipboard();
         paintHeader();
         return;
     }
@@ -1140,6 +1203,7 @@ async function refreshContext() {
         shotAt.set(working.appId, shot.timestampUs);
     }
     noteShellHint();
+    await refreshClipboard();
     paintHeader();
 }
 
@@ -1249,6 +1313,7 @@ async function sendMessage(text, extra = {}) {
     const sendTerm = terminalOn() && decision(allow, 'terminal', working.appId) === 'allow' && extra.kind !== 'results';
     const image = shots.get(shotId());
     const sendShot = Boolean(image?.pngBase64) && decision(allow, 'screenshot', shotId()) === 'allow';
+    const clipBody = clipboardText(document.documentElement.dataset.os, clipboard.clipboard, clipboard.primary);
     let prompt = body;
     let attached = '';
     let terminalBlock = '';
@@ -1264,6 +1329,11 @@ async function sendMessage(text, extra = {}) {
     }
     if (sendShot) {
         const piece = `\n\nScreenshot of ${image.title} at ${image.timestampUs}.`;
+        prompt += piece;
+        attached += piece;
+    }
+    if (decision(allow, 'clipboard') === 'allow' && clipBody) {
+        const piece = `\n\n${clipBody}`;
         prompt += piece;
         attached += piece;
     }
@@ -1515,6 +1585,9 @@ async function boot() {
     await refreshContext();
     stickToBottom();
     setInterval(() => { paintHeader(); checkRuns().catch(showError); }, 150);
+    setInterval(() => { refreshClipboard().catch(() => {}); }, 700);
+    onClipboard(showClipboard);
+    window.addEventListener('focus', () => { refreshClipboard().catch(() => {}); });
 }
 
 $('composer').addEventListener('submit', event => {
@@ -1649,6 +1722,7 @@ document.addEventListener('copy', event => {
     event.clipboardData.setData('text/plain', selection.toString());
     if (!plainCopy)
         event.clipboardData.setData('text/html', styledCopyHtml(selection));
+    showClipboard({clipboard: selection.toString(), primary: clipboard.primary});
 });
 $('chart').addEventListener('click', () => {
     if (!$('session').hidden && $('session').querySelector('h3')?.textContent === 'Session') {
@@ -1664,6 +1738,10 @@ $('term-card').addEventListener('click', () => {
 $('shot-card').addEventListener('click', () => {
     const on = decision(allow, 'screenshot', shotId() || 'none') !== 'allow';
     storeAllow('screenshot', shotId() || 'none', on).catch(showError);
+});
+$('clip-card').addEventListener('click', () => {
+    const on = decision(allow, 'clipboard') !== 'allow';
+    storeAllow('clipboard', null, on).catch(showError);
 });
 function setDetails(open) {
     $('detail-list').hidden = !open;
@@ -1714,6 +1792,7 @@ $('ctx-graphics').addEventListener('change', () => storeAllow('graphics', null, 
 $('ctx-actions').addEventListener('change', () => storeAllow('terminalInstructions', null, $('ctx-actions').checked).catch(showError));
 $('ctx-data').addEventListener('change', () => storeAllow('terminal', working.appId || 'none', $('ctx-data').checked).catch(showError));
 $('ctx-shot').addEventListener('change', () => storeAllow('screenshot', shotId() || 'none', $('ctx-shot').checked).catch(showError));
+$('ctx-clip').addEventListener('change', () => storeAllow('clipboard', null, $('ctx-clip').checked).catch(showError));
 document.addEventListener('pointerdown', () => {
     getCurrentWindow().setFocus().catch(() => {});
 });

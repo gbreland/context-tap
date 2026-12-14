@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { ageLabel, elapsedLabel } from '../src/logic/age.js';
 import { allocateTokens, contextComposition, imageTokens, pngSize, splitSent } from '../src/logic/context-mix.js';
 import { isPowerShellHost } from '../src/logic/shell-app.js';
-import { allowFrom, decide, decision, freshLines, splitFresh } from '../src/logic/context.js';
+import { allowFrom, clipboardText, decide, decision, freshLines, splitFresh } from '../src/logic/context.js';
 import { commandUnits, withEnter } from '../src/logic/insert.js';
 import { GUIDED_TEXT, TERMINAL_ACTION_TEXT, isTerminalAction, linkSpans, markdownBlocks, shellFromLang } from '../src/logic/markdown.js';
 import { clientForWindow, parentPid, parseActivePane, parseClients } from '../src/logic/tmux-parse.js';
@@ -140,6 +140,12 @@ test('context allow and fresh terminal text', () => {
     assert.equal(decision(allow, 'host'), 'allow');
     decide(allow, 'screenshot', 'app', 'deny');
     assert.equal(decision(allow, 'screenshot', 'app'), 'deny');
+    assert.equal(decision(allow, 'clipboard'), 'deny');
+    decide(allow, 'clipboard', null, 'allow');
+    assert.equal(decision(allow, 'clipboard'), 'allow');
+    assert.equal(clipboardText('linux', 'copy', 'select'), 'Clipboard:\ncopy\n\nPrimary selection:\nselect');
+    assert.equal(clipboardText('linux', '', 'select'), 'Primary selection:\nselect');
+    assert.equal(clipboardText('mac', 'copy', 'select'), 'Clipboard:\ncopy');
     assert.deepEqual(splitFresh('abc', 'abcdef'), { sent: 'abc', fresh: 'def', changed: true });
 });
 

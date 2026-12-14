@@ -1,5 +1,5 @@
-# Set the build number and the hamburger text.
-# Dot-source this file from a build script. Do not run it alone.
+# Build scripts source this file.
+# It adds one to the build number and sets the hamburger label to version (build).
 $cargoToml = Join-Path $PSScriptRoot "..\..\src-tauri\Cargo.toml"
 $text = Get-Content $cargoToml -Raw
 if ($text -notmatch '(?m)^version\s*=\s*"([^"]+)"') {

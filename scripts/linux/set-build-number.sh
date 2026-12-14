@@ -1,7 +1,7 @@
-# Set the build number and the hamburger text.
-# Source this file from a build script. Do not run it alone.
+# Build scripts source this file.
+# It adds one to the build number and sets the hamburger label to version (build).
 if [ "${BASH_SOURCE[0]:-$0}" = "$0" ]; then
-  echo "Source this file from a build script. Do not run it alone." >&2
+  echo "Build scripts source this file." >&2
   exit 1
 fi
 

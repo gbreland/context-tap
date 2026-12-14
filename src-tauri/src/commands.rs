@@ -206,6 +206,11 @@ fn sign_out(state: State<AppState>) {
 }
 
 #[tauri::command]
+fn clipboard_text() -> crate::clipboard::ClipText {
+    crate::clipboard::read()
+}
+
+#[tauri::command]
 fn set_hover_zones(zones: Vec<crate::platform::HoverZone>) {
     crate::platform::set_hover_zones(zones);
 }
@@ -262,6 +267,7 @@ pub fn handlers() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sy
         sign_out,
         list_models,
         stream_reply,
+        clipboard_text,
         set_hover_zones,
     ]
 }

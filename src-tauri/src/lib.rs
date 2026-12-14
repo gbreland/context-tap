@@ -1,4 +1,5 @@
 mod auth;
+mod clipboard;
 mod commands;
 mod facts;
 mod files;
@@ -42,6 +43,7 @@ pub fn run() {
         .setup(|app| {
             let mut host = platform::open();
             host.watch_focus(app.handle().clone());
+            host.watch_clipboard(app.handle().clone());
             if let Some(window) = app.get_webview_window("main") {
                 let place = host.get_placement().unwrap_or(Placement {
                     mode: "left".into(),

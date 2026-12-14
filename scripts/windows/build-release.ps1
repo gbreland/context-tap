@@ -3,7 +3,7 @@
 # Output: src-tauri\target\release\context-tap.exe
 $ErrorActionPreference = "Stop"
 Set-Location (Resolve-Path (Join-Path $PSScriptRoot "..\.."))
-. (Join-Path $PSScriptRoot "stamp.ps1")
+. (Join-Path $PSScriptRoot "set-build-number.ps1")
 Write-Output "Hamburger: $ContextTapMenu"
 
 npm run --prefix ui build

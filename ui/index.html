@@ -96,13 +96,19 @@
     </form>
     <section id="strip" class="shell">
       <div id="cards">
+        <div id="option-row">
+          <button id="clip-card" class="context-card" type="button" title="Clipboard">
+            <div id="clip-preview"></div>
+            <span id="clip-mark" class="mark"></span>
+          </button>
+          <button id="shot-card" class="context-card" type="button" hidden>
+            <img id="shot-preview" alt="Screenshot">
+            <span id="shot-mark" class="mark"></span>
+          </button>
+        </div>
         <button id="term-card" class="context-card" type="button" hidden>
           <pre id="term-preview"></pre>
           <span id="term-mark" class="mark"></span>
-        </button>
-        <button id="shot-card" class="context-card" type="button" hidden>
-          <img id="shot-preview" alt="Screenshot">
-          <span id="shot-mark" class="mark"></span>
         </button>
       </div>
       <div id="detail-list" hidden>
@@ -146,6 +152,13 @@
           <details>
             <summary><span>Data</span> <em id="ctx-data-bytes"></em> <button class="copy" type="button" title="Copy"></button></summary>
             <pre id="ctx-data-body" class="ctx-body"></pre>
+          </details>
+        </div>
+        <div class="ctx-row">
+          <input id="ctx-clip" type="checkbox" title="Send this section">
+          <details>
+            <summary><span>Clipboard</span> <em id="ctx-clip-bytes"></em> <button class="copy" type="button" title="Copy"></button></summary>
+            <pre id="ctx-clip-body" class="ctx-body"></pre>
           </details>
         </div>
         <div id="ctx-shot-row" class="ctx-row" hidden>

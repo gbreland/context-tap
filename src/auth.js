@@ -143,20 +143,6 @@ function formBody(fields) {
         .join('&');
 }
 
-function itemText(content) {
-    if (typeof content === 'string')
-        return content;
-    if (!Array.isArray(content))
-        return '';
-    return content.map(part => part?.text || part?.output_text || '').join('');
-}
-
-function messageItem(row) {
-    if (row?.role !== 'user' && row?.role !== 'assistant')
-        return null;
-    return {role: row.role, text: itemText(row.content)};
-}
-
 function httpError(text, status) {
     const error = new Error(text || `HTTP ${status}`);
     error.status = status;
@@ -168,9 +154,7 @@ function httpError(text, status) {
         const item = JSON.parse(text).error ?? {};
         error.apiType = item.type ?? '';
         error.apiCode = item.code ?? '';
-        if (item.type === 'rejected_by_access_enforcement')
-            error.message = 'ChatGPT cannot store chats for this sign-in.';
-        else if (item.message)
+        if (item.message)
             error.message = item.message;
     } catch {
         /* Keep the raw response when it is not JSON. */
@@ -482,50 +466,6 @@ export class ChatGpt {
             this.auth.scopes = String(token.scope).split(/\s+/).filter(Boolean);
         writeJson('chatgpt-auth.json', this.auth);
         return this.auth.access_token;
-    }
-
-    async createConversation() {
-        const text = await sendBytes(
-            this.session, 'POST', 'https://api.openai.com/v1/conversations',
-            '{}', 'application/json', await this.accessToken());
-        const body = JSON.parse(text);
-        if (!body.id)
-            throw new Error('ChatGPT did not return a chat id.');
-        return body;
-    }
-
-    async addItems(id, items) {
-        await sendBytes(
-            this.session, 'POST',
-            `https://api.openai.com/v1/conversations/${encodeURIComponent(id)}/items`,
-            JSON.stringify({items}), 'application/json', await this.accessToken());
-    }
-
-    async listItems(id) {
-        const out = [];
-        let after = '';
-        for (;;) {
-            const query = [`limit=100`, 'order=asc'];
-            if (after)
-                query.push(`after=${encodeURIComponent(after)}`);
-            const text = await sendBytes(
-                this.session, 'GET',
-                `https://api.openai.com/v1/conversations/${encodeURIComponent(id)}/items?${query.join('&')}`,
-                null, null, await this.accessToken());
-            const body = JSON.parse(text);
-            const rows = body.data ?? body.items ?? [];
-            for (const row of rows) {
-                const item = messageItem(row);
-                if (item)
-                    out.push(item);
-            }
-            if (!body.has_more || !rows.length)
-                break;
-            after = body.last_id ?? rows[rows.length - 1]?.id ?? '';
-            if (!after)
-                break;
-        }
-        return out;
     }
 
     async listModels() {

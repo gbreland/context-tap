@@ -647,9 +647,6 @@ fn http_error(text: &str, status: u16) -> String {
     }
     if let Ok(value) = serde_json::from_str::<Value>(text) {
         let item = &value["error"];
-        if item["type"].as_str() == Some("rejected_by_access_enforcement") {
-            return "ChatGPT cannot store chats for this sign-in.".into();
-        }
         if let Some(message) = item["message"].as_str() {
             if !message.is_empty() {
                 return format!("HTTP {status} {message}");

@@ -3,10 +3,10 @@
 # From the repository root: ./scripts/macos/build-run.sh
 set -eu
 cd "$(CDPATH= cd -- "$(dirname "$0")/../.." && pwd)"
-# shellcheck source=tools.sh
-. "$(dirname "$0")/tools.sh"
-# shellcheck source=stamp.sh
-. "$(dirname "$0")/stamp.sh"
+# shellcheck source=prepare-build-tools.sh
+. "$(dirname "$0")/prepare-build-tools.sh"
+# shellcheck source=set-build-number.sh
+. "$(dirname "$0")/set-build-number.sh"
 echo "Hamburger: $ContextTapMenu"
 
 npm run --prefix ui build

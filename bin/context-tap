@@ -29,7 +29,7 @@ if [ ! -x "$app" ]; then
   fi
 fi
 if [ ! -x "$app" ]; then
-  echo "Context Tap is not built. Run: bash scripts/linux/build-release.sh" >&2
+  echo "Context Tap is not built. Run: bash scripts/linux/build-release-app.sh" >&2
   exit 1
 fi
 

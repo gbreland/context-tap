@@ -20,11 +20,23 @@ export function allowFrom(data) {
         terminal: normalizeMap(source.terminal),
         terminalInstructions: source.terminalInstructions === 'deny' ? 'deny' : 'allow',
         screenshot: normalizeMap(source.screenshot),
+        clipboard: source.clipboard === 'allow' ? 'allow' : 'deny',
     };
 }
 
 function topLevel(kind) {
-    return kind === 'host' || kind === 'packages' || kind === 'graphics' || kind === 'terminalInstructions';
+    return kind === 'host' || kind === 'packages' || kind === 'graphics' || kind === 'terminalInstructions' || kind === 'clipboard';
+}
+
+export function clipboardText(os, clipboard, primary) {
+    const clip = String(clipboard || '').trim();
+    const select = String(primary || '').trim();
+    const parts = [];
+    if (clip)
+        parts.push(`Clipboard:\n${clip}`);
+    if (os === 'linux' && select)
+        parts.push(`Primary selection:\n${select}`);
+    return parts.join('\n\n');
 }
 
 export function decision(allow, kind, id) {

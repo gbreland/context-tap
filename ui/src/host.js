@@ -19,6 +19,10 @@ export function onSignedIn(handler) {
     return listen('signed-in', () => handler());
 }
 
+export function onClipboard(handler) {
+    return listen('clipboard-changed', event => handler(event.payload));
+}
+
 export function onSignInFailed(handler) {
     return listen('sign-in-failed', event => handler(event.payload));
 }
@@ -55,6 +59,7 @@ export const host = {
     signOut: () => invoke('sign_out'),
     models: () => invoke('list_models'),
     reply: (model, input, cacheKey) => invoke('stream_reply', { model, input, cacheKey }),
+    clipboard: () => invoke('clipboard_text'),
     hoverZones: zones => invoke('set_hover_zones', { zones }),
     openUrl: url => invoke('plugin:opener|open_url', { url }),
 };
